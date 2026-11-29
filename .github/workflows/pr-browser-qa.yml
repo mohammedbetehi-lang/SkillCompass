@@ -1,16 +1,21 @@
 name: PR Browser QA
 
 on:
+  push:
+    branches:
+      - main
+      - 'integration/**'
   pull_request:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-browser-qa-${{ github.ref }}
-  cancel-in-progress: true
+  group: pr-browser-qa-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   browser-qa:

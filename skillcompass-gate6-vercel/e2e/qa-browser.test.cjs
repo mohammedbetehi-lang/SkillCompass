@@ -506,6 +506,957 @@ for (const vp of VIEWPORTS) {
       await context.close();
     }
   });
+
+  test(`[${vp.name}] رحلة المالية الشخصية: 30 يوماً كاملة مع تجاوز اليوم 28 دون فائض ومنح المكافأة مرة واحدة بعد Refresh`, async () => {
+    const { context, page, report } = await openPage(vp);
+    try {
+      const finIds = [1, 2, 3, 4, 5, 6, 7, 8];
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'ياسين', email: 'yassine@example.com', skill: 'finance', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: finIds,
+          quizPassedLessons: finIds,
+          skillCoins: 30,
+          lastQuizResult: null,
+          progressSkill: 'finance',
+          simulationUnlocked: { finance: true },
+        },
+      });
+
+      await page.evaluate(() => navigateTo('page12'));
+      await page.click('#fin_start button');
+
+      // الأيام 1..5 بالنقر الحقيقي
+      for (let d = 1; d <= 5; d++) {
+        await page.click('#fin_choices button');
+      }
+      // اليوم 6: شراء هاتف جديد (-12,000) لخفض السيولة قبل اليوم 28
+      await page.locator('#fin_choices button', { hasText: 'شراء هاتف جديد' }).click();
+
+      // اليوم 7: تخصيص 4,300 للاحتياط
+      await page.fill('#fin_r', '4300');
+      await page.fill('#fin_g', '0');
+      await page.click('#fin_alloc_btn');
+
+      // الأيام 8..11
+      for (let d = 8; d <= 11; d++) {
+        await page.click('#fin_choices button');
+      }
+      // اليوم 12: دفع الالتزام كاملاً
+      await page.locator('#fin_choices button', { hasText: 'دفع كامل' }).click();
+      // اليوم 13
+      await page.click('#fin_choices button');
+
+      // اليوم 14: تخصيص 700 للاحتياط و3,600 للهدف
+      await page.fill('#fin_r', '700');
+      await page.fill('#fin_g', '3600');
+      await page.click('#fin_alloc_btn');
+
+      // الأيام 15..20
+      for (let d = 15; d <= 20; d++) {
+        await page.click('#fin_choices button');
+      }
+
+      // اليوم 21: تخصيص 1,325 للهدف
+      await page.fill('#fin_r', '0');
+      await page.fill('#fin_g', '1325');
+      await page.click('#fin_alloc_btn');
+
+      // الأيام 22..27 وصولاً إلى اليوم 28 (النقد 7,075 تحت أرضية 12,000)
+      for (let d = 22; d <= 27; d++) {
+        await page.click('#fin_choices button');
+      }
+
+      assert.equal(await page.locator('#fin_day').innerText(), '28');
+      assert.equal(await page.locator('#fin_skip_alloc_btn').isVisible(), true);
+      assert.equal(await noOverflow(page), true, 'لا تمرير أفقي في شاشة اليوم 28');
+      await page.click('#fin_skip_alloc_btn');
+
+      // اليوم 29 ثم اليوم 30 ثم الإنهاء
+      assert.equal(await page.locator('#fin_day').innerText(), '29');
+      await page.click('#fin_choices button');
+      assert.equal(await page.locator('#fin_day').innerText(), '30');
+      await page.click('#fin_choices button');
+
+      await page.waitForSelector('#fin_report:not(.hidden)', { state: 'visible' });
+      assert.equal(await page.locator('#fin-reward-value').innerText(), '+40 SkillCoins');
+      assert.equal(await page.locator('#fin-reward-status').getAttribute('data-reward-status'), 'granted');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '70');
+      assert.equal(await noOverflow(page), true, 'لا تمرير أفقي في تقرير النهاية');
+      const firstRunId = await page.evaluate(() => window.SkillCompassFinance.getState().financeRunId);
+      assert.equal(typeof firstRunId === 'string' && firstRunId.length > 0, true);
+
+      // Refresh حقيقي للمتصفح على حالة انتهاء المحاكاة: يحافظ على +40 لهذه الجولة دون منح ثانٍ ودون coin-fly
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page12'));
+      assert.equal(await page.locator('#fin_report').isVisible(), true);
+      assert.equal(await page.locator('#fin-reward-status').getAttribute('data-reward-status'), 'restored_for_run');
+      assert.equal(await page.locator('#fin-reward-value').innerText(), '+40 SkillCoins');
+      assert.equal(await page.locator('.coin-fly').count(), 0, 'لا تظهر حركة coin-fly عند استعادة مكافأة بعد Refresh');
+      assert.equal(await page.evaluate(() => userProgress.skillCoins), 70, 'لا تتكرر المكافأة بعد Refresh');
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('skillcompass_progress')).skillCoins), 70);
+      assert.equal(await page.evaluate(() => window.activeSimContext && window.activeSimContext.simId), 'finance');
+
+      // بدء محاولة جديدة يخفي التقرير القديم ويعيد اليوم 1 بمعرّف جولة جديد ويصفّر activeSimContext
+      await page.click('#fin-new-game-btn');
+      assert.equal(await page.locator('#fin_report').isVisible(), false);
+      assert.equal(await page.locator('#fin_day').innerText(), '1');
+      assert.equal(await page.evaluate(() => window.activeSimContext), null);
+      const secondRunId = await page.evaluate(() => window.SkillCompassFinance.getState().financeRunId);
+      assert.notEqual(secondRunId, firstRunId);
+      expectClean(report);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`[${vp.name}] رحلة إدارة المشاريع: 7 أيام كاملة ومنح المكافأة مرة واحدة واستعادتها بعد Refresh وحماية التقرير السابق قبل بدء جولة جديدة`, async () => {
+    const { context, page, report } = await openPage(vp);
+    try {
+      const pmIds = [1, 2, 3, 4, 5, 6, 7, 8];
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'كريم', email: 'karim@example.com', skill: 'project', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: pmIds,
+          quizPassedLessons: pmIds,
+          skillCoins: 25,
+          lastQuizResult: null,
+          progressSkill: 'project',
+          simulationUnlocked: { project: true },
+        },
+      });
+
+      await page.evaluate(() => navigateTo('page11'));
+      await page.click('#page11 .pm-option[data-b="1000"]');
+      await page.click('#pm_startBtn');
+
+      const winningChoiceMap = {
+        plan: 2,
+        feature: 1,
+        delay: 1,
+        team: 1,
+        defect: 2,
+        deadline: 2,
+        cost: 0,
+        review: 2,
+      };
+
+      for (let d = 1; d <= 7; d++) {
+        const evId = await page.evaluate(() => window.SkillCompassPM.getState().current[0]);
+        const idx = winningChoiceMap[evId] ?? 0;
+        await page.click(`#pm_event .choice[data-i="${idx}"]`);
+        if (d < 7) {
+          await page.click('#pm_event #next');
+        }
+      }
+
+      await page.waitForSelector('#pm_report:not(.hidden)', { state: 'visible' });
+      assert.equal(await page.locator('#pm_reward').innerText(), '+60 Skill');
+      assert.equal(await page.locator('#pm_reward_status').getAttribute('data-reward-status'), 'granted');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '85');
+      assert.equal(await noOverflow(page), true, 'لا تمرير أفقي في تقرير إدارة المشاريع');
+
+      const firstPMState = await page.evaluate(() => window.SkillCompassPM.getState());
+      assert.equal(firstPMState.finished, true);
+      assert.equal(firstPMState.completionPending, false);
+      assert.equal(typeof firstPMState.pmRunId === 'string' && firstPMState.pmRunId.length > 0, true);
+
+      // Refresh حقيقي للمتصفح: التقرير لا يُمسح ويحافظ على +60 Skill دون منح ثانٍ ودون coin-fly
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page11'));
+      assert.equal(await page.locator('#pm_report').isVisible(), true);
+      assert.equal(await page.locator('#pm_reward_status').getAttribute('data-reward-status'), 'restored_for_run');
+      assert.equal(await page.locator('#pm_reward').innerText(), '+60 Skill');
+      assert.equal(await page.locator('.coin-fly').count(), 0, 'لا تظهر حركة coin-fly بعد Refresh');
+      assert.equal(await page.evaluate(() => userProgress.skillCoins), 85);
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('skillcompass_progress')).skillCoins), 85);
+      assert.equal(await page.evaluate(() => window.activeSimContext && window.activeSimContext.simId), 'project');
+
+      // فتح إعداد محاكاة جديدة لا يحذف التقرير المحفوظ قبل نجاح بدء الجولة الجديدة
+      await page.click('#pm_again');
+      assert.equal(await page.locator('#pm_start').isVisible(), true);
+      assert.equal(
+        await page.evaluate(() => JSON.parse(localStorage.getItem('skillcompass_pm_v1_4')).pmRunId),
+        firstPMState.pmRunId
+      );
+
+      // النقر على ابدأ المشروع يستبدل الحالة ذرياً بجولة جديدة في اليوم 1 ويصفّر activeSimContext
+      await page.click('#pm_startBtn');
+      assert.equal(await page.locator('#pm_game').isVisible(), true);
+      assert.equal(await page.locator('#pm_dayBadge').innerText(), 'اليوم 1 / 7');
+      assert.equal(await page.evaluate(() => window.activeSimContext), null);
+      const secondRunId = await page.evaluate(() => window.SkillCompassPM.getState().pmRunId);
+      assert.notEqual(secondRunId, firstPMState.pmRunId);
+      expectClean(report);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`[${vp.name}] رحلة التجارة الإلكترونية (sim2): استئناف جولة غير مكتملة بعد Refresh ومنح المكافأة مرة واحدة ومنع تكرارها في جولة لاحقة`, async () => {
+    const { context, page, report } = await openPage(vp);
+    try {
+      const ecomIds = [1, 2, 3, 4, 5, 6, 7, 8];
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'سارة', email: 'sara@example.com', skill: 'ecommerce', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: ecomIds,
+          quizPassedLessons: ecomIds,
+          skillCoins: 500,
+          lastQuizResult: null,
+          progressSkill: 'ecommerce',
+          simulationUnlocked: { ecommerce: true },
+        },
+      });
+
+      const playDays = async (fromDay, toDay) => {
+        for (let d = fromDay; d <= toDay; d += 1) {
+          if (await page.locator('#sim2-stage-market').isVisible()) {
+            const restockVal = d <= 3 ? '8' : '0';
+            await page.fill('#sim2-day-restock', restockVal);
+            await page.fill('#sim2-day-marketing', '0');
+            await page.click('#sim2-daily-controls button.btn-primary');
+          }
+          if (await page.locator('#sim2-stage-decision').isVisible()) {
+            await page.locator('#sim2-decision-options button').first().click();
+          }
+        }
+      };
+
+      await page.evaluate(() => navigateTo('page9'));
+      assert.equal(await page.locator('#sim2-intro-coins').innerText(), '500');
+      assert.equal(await page.locator('#sim2-intro-capital').innerText(), '750');
+      await page.click('#sim2-new-start-btn');
+
+      // اختيار حافظة هاتف (cost=8)، سعر 18، مخزون 45، تسويق 50
+      await page.locator('#sim2-product-grid .option-card').nth(1).click();
+      await page.fill('#sim2-price-input', '18');
+      await page.click('#sim2-price-confirm');
+      await page.fill('#sim2-inventory-input', '45');
+      await page.click('#sim2-inventory-confirm');
+      await page.locator('#sim2-marketing-options .option-card').nth(1).click();
+      await page.click('#sim2-stage-marketing button.btn-primary');
+
+      // تشغيل أول يومين ثم Refresh حقيقي واستئناف الجولة المحفوظة
+      await playDays(1, 2);
+      const runIdBeforeReload = await page.evaluate(() => window.SkillCompassSim2.getState().sim2RunId);
+      assert.equal(typeof runIdBeforeReload === 'string' && runIdBeforeReload.length > 0, true);
+
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page9'));
+      assert.equal(await page.locator('#sim2-resume-box').isVisible(), true);
+      await page.locator('#sim2-resume-box button').first().click();
+      assert.equal(await page.evaluate(() => window.SkillCompassSim2.getState().sim2RunId), runIdBeforeReload);
+      assert.equal(await page.evaluate(() => window.SkillCompassSim2.getState().day), 3);
+
+      // إكمال الأيام 3..5 حتى التقرير النهائي
+      await playDays(3, 5);
+      await page.waitForSelector('#sim2-stage-final', { state: 'visible' });
+      assert.equal(await page.locator('#sim2-reward-status').getAttribute('data-reward-status'), 'granted');
+      const grantedAmount = await page.evaluate(() => window.SkillCompassSim2.getState().rewardOutcome.amount);
+      assert.equal(grantedAmount > 0, true);
+      assert.equal(await page.locator('#header-coin-value').innerText(), String(500 + grantedAmount));
+      assert.equal(await page.evaluate(() => window.activeSimContext && window.activeSimContext.simId), 'ecommerce');
+      assert.equal(await noOverflow(page), true, 'لا تمرير أفقي في شاشة نهاية التجارة الإلكترونية');
+
+      // Refresh بعد اكتمال الجولة ثم لعب جولة ثانية كاملة للتحقق من already_claimed وعدم تكرار المكافأة أو coin-fly
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page9'));
+      assert.equal(await page.locator('#sim2-resume-box').isVisible(), false);
+      assert.equal(await page.locator('#sim2-intro-coins').innerText(), String(500 + grantedAmount));
+      await page.click('#sim2-new-start-btn');
+      await page.locator('#sim2-product-grid .option-card').nth(1).click();
+      await page.fill('#sim2-price-input', '18');
+      await page.click('#sim2-price-confirm');
+      await page.fill('#sim2-inventory-input', '45');
+      await page.click('#sim2-inventory-confirm');
+      await page.locator('#sim2-marketing-options .option-card').nth(1).click();
+      await page.click('#sim2-stage-marketing button.btn-primary');
+      await playDays(1, 5);
+
+      await page.waitForSelector('#sim2-stage-final', { state: 'visible' });
+      assert.equal(await page.locator('#sim2-reward-status').getAttribute('data-reward-status'), 'already_claimed');
+      assert.equal(await page.locator('.coin-fly').count(), 0, 'لا تظهر حركة عملات في الجولة المكررة');
+      assert.equal(await page.evaluate(() => userProgress.skillCoins), 500 + grantedAmount);
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('skillcompass_progress')).skillCoins), 500 + grantedAmount);
+      expectClean(report);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`[${vp.name}] استعادة التجارة الإلكترونية (sim2) بعد Refresh حقيقي لحالات completionPending وinvalid_balance دون إعادة اليوم الخامس`, async () => {
+    const { context, page, report } = await openPage(vp);
+    try {
+      const ecomIds = [1, 2, 3, 4, 5, 6, 7, 8];
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'سارة', email: 'sara@example.com', skill: 'ecommerce', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: ecomIds,
+          quizPassedLessons: ecomIds,
+          skillCoins: 400,
+          lastQuizResult: null,
+          progressSkill: 'ecommerce',
+          simulationUnlocked: { ecommerce: true },
+        },
+      });
+
+      const playDays = async (fromDay, toDay) => {
+        for (let d = fromDay; d <= toDay; d += 1) {
+          if (await page.locator('#sim2-stage-market').isVisible()) {
+            await page.fill('#sim2-day-restock', d <= 3 ? '8' : '0');
+            await page.fill('#sim2-day-marketing', '0');
+            await page.click('#sim2-daily-controls button.btn-primary');
+          }
+          if (await page.locator('#sim2-stage-decision').isVisible()) {
+            await page.locator('#sim2-decision-options button').first().click();
+          }
+        }
+      };
+
+      // 1) سيناريو نجاح حفظ المكافأة وفشل حفظ التقرير النهائي ثم Refresh حقيقي
+      await page.evaluate(() => navigateTo('page9'));
+      await page.click('#sim2-new-start-btn');
+      await page.locator('#sim2-product-grid .option-card').nth(1).click();
+      await page.fill('#sim2-price-input', '18');
+      await page.click('#sim2-price-confirm');
+      await page.fill('#sim2-inventory-input', '45');
+      await page.click('#sim2-inventory-confirm');
+      await page.locator('#sim2-marketing-options .option-card').nth(1).click();
+      await page.click('#sim2-stage-marketing button.btn-primary');
+
+      await playDays(1, 4);
+      await page.evaluate(() => {
+        const origSet = Storage.prototype.setItem;
+        window.__origSetSim2 = origSet;
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'skillcompass_ecom_v3' && String(v).includes('"status":"done"')) {
+            throw new Error('BrowserFinalSaveFailure');
+          }
+          return origSet.call(this, k, v);
+        };
+      });
+      await playDays(5, 5);
+      await page.evaluate(() => {
+        if (window.__origSetSim2) Storage.prototype.setItem = window.__origSetSim2;
+      });
+
+      const beforeReloadSnap = await page.evaluate(() => ({
+        runId: window.SkillCompassSim2.getState().sim2RunId,
+        dailyResults: window.SkillCompassSim2.getState().dailyResults,
+        decisions: window.SkillCompassSim2.getState().decisions,
+        coinsInStorage: JSON.parse(localStorage.getItem('skillcompass_progress')).skillCoins,
+      }));
+      assert.equal(beforeReloadSnap.dailyResults.length, 5);
+      assert.equal(beforeReloadSnap.coinsInStorage > 400, true);
+      assert.equal(await page.locator('.coin-fly').count(), 0);
+      assert.equal(report.consoleIssues.some((m) => m.includes('[Sim2]') && m.includes('write_failed')), true);
+      report.consoleIssues.length = 0;
+
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page9'));
+      assert.equal(await page.locator('#sim2-pending-finalize-box').isVisible(), true);
+      await page.click('#sim2-retry-finalize-btn');
+      await page.waitForSelector('#sim2-stage-final', { state: 'visible' });
+      assert.equal(await page.locator('#sim2-reward-status').getAttribute('data-reward-status'), 'restored_for_run');
+      assert.equal(await page.locator('.coin-fly').count(), 0, 'لا تظهر coin-fly عند الاستعادة بعد Refresh');
+      const afterReloadSnap = await page.evaluate(() => ({
+        runId: window.SkillCompassSim2.getState().sim2RunId,
+        dailyResults: window.SkillCompassSim2.getState().dailyResults,
+        decisions: window.SkillCompassSim2.getState().decisions,
+        coinsInStorage: JSON.parse(localStorage.getItem('skillcompass_progress')).skillCoins,
+      }));
+      assert.deepEqual(afterReloadSnap, beforeReloadSnap, 'تطابق تام للنتائج والقرارات والرصيد بعد Refresh');
+      assert.equal(await noOverflow(page), true);
+      expectClean(report);
+
+      // 2) سيناريو invalid_balance ثم Refresh حقيقي ثم إصلاح الرصيد وإعادة المحاولة دون إعادة الجولة
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'سارة', email: 'sara@example.com', skill: 'ecommerce', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: ecomIds,
+          quizPassedLessons: ecomIds,
+          skillCoins: 250,
+          lastQuizResult: null,
+          progressSkill: 'ecommerce',
+          simulationUnlocked: { ecommerce: true },
+        },
+      });
+      await page.evaluate(() => navigateTo('page9'));
+      await page.click('#sim2-new-start-btn');
+      await page.locator('#sim2-product-grid .option-card').nth(1).click();
+      await page.fill('#sim2-price-input', '18');
+      await page.click('#sim2-price-confirm');
+      await page.fill('#sim2-inventory-input', '45');
+      await page.click('#sim2-inventory-confirm');
+      await page.locator('#sim2-marketing-options .option-card').nth(1).click();
+      await page.click('#sim2-stage-marketing button.btn-primary');
+      await playDays(1, 4);
+
+      await page.evaluate(() => {
+        const p = JSON.parse(localStorage.getItem('skillcompass_progress'));
+        p.skillCoins = -10;
+        localStorage.setItem('skillcompass_progress', JSON.stringify(p));
+      });
+      await playDays(5, 5);
+      await page.waitForSelector('#sim2-stage-final', { state: 'visible' });
+      assert.equal(await page.locator('#sim2-reward-status').getAttribute('data-reward-status'), 'invalid_balance');
+      const expectedRetryReward = await page.evaluate(() => window.SkillCompassSim2.getState().rewardResult.reward);
+      assert.equal(expectedRetryReward > 0, true);
+      assert.equal(report.consoleIssues.some((m) => m.includes('[SkillCoins]') && m.includes('negative')), true);
+      report.consoleIssues.length = 0;
+
+      // إصلاح الرصيد ثم Refresh حقيقي: شاشة التقرير تظل حاضرة مع زر إعادة المحاولة
+      await page.evaluate(() => {
+        const p = JSON.parse(localStorage.getItem('skillcompass_progress'));
+        p.skillCoins = 250;
+        localStorage.setItem('skillcompass_progress', JSON.stringify(p));
+      });
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page9'));
+      assert.equal(await page.locator('#sim2-stage-final').isVisible(), true);
+      assert.equal(await page.locator('#sim2-reward-status').getAttribute('data-reward-status'), 'invalid_balance');
+      await page.click('#sim2-retry-reward-btn');
+      assert.equal(await page.locator('#sim2-reward-status').getAttribute('data-reward-status'), 'granted');
+      assert.equal(await page.locator('#header-coin-value').innerText(), String(250 + expectedRetryReward));
+      assert.equal(await noOverflow(page), true);
+      expectClean(report);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const vp of VIEWPORTS) {
+  test(`[${vp.name}] المرحلة 5: الدروس (+10) والاختبارات (+25) وسلسلة الـ 7 خطوات لـ mktConfirmedBudget عبر حفظ لاحق و Refresh حقيقي`, async () => {
+    const { context, page, report } = await openPage(vp);
+    try {
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'سارة', email: 'sara@example.com', skill: 'marketing', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: [],
+          quizPassedLessons: [],
+          skillCoins: 0,
+          lastQuizResult: null,
+          progressSkill: 'marketing',
+          simulationUnlocked: { marketing: true },
+        },
+      });
+
+      // 1) الدرس الأول: فشل الحفظ يمنع +10 ويمنع فتح الاختبار، ثم نجاح الحفظ يمنح +10 ويفتح الاختبار
+      await page.evaluate(() => openSpecificLesson(0));
+      await page.waitForSelector('#page6.active', { state: 'visible' });
+
+      await page.evaluate(() => {
+        window.__origSetItemMkt = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'skillcompass_progress') throw new Error('LessonSaveFailed');
+          return window.__origSetItemMkt.call(this, k, v);
+        };
+      });
+      await page.evaluate(() => completeCurrentLesson());
+      assert.equal(await page.locator('#header-coin-value').innerText(), '0');
+      assert.equal(await page.locator('#quiz-section').isVisible(), false, 'لا يفتح الاختبار عند فشل حفظ الدرس');
+      assert.equal(report.consoleIssues.some((m) => m.includes('[SkillCoins]') && m.includes('write_failed')), true);
+      report.consoleIssues.length = 0;
+
+      await page.evaluate(() => {
+        Storage.prototype.setItem = window.__origSetItemMkt;
+      });
+      await page.evaluate(() => completeCurrentLesson());
+      assert.equal(await page.locator('#header-coin-value').innerText(), '10');
+      assert.equal(await page.locator('#quiz-section').isVisible(), true);
+
+      // 2) الاختبار الأول: فشل الحفظ لا يعرض +25 ولا ينتقل إلى page8، ثم نجاح الحفظ يمنح +25 ذرياً مع lastQuizResult
+      const selectAllCorrectAnswers = async () => {
+        await page.evaluate(() => {
+          const lesson = SKILL_DATABASE[userProfile.skill].lessons[currentLessonIndex];
+          lesson.quiz.forEach((q, i) => {
+            const correctDisplayIdx = quizAnswerMap[i].indexOf(q.ans);
+            const radio = document.querySelector(`input[name="q${i}"][value="${correctDisplayIdx}"]`);
+            if (radio) radio.click();
+          });
+        });
+      };
+      await selectAllCorrectAnswers();
+
+      await page.evaluate(() => {
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'skillcompass_progress') throw new Error('QuizSaveFailed');
+          return window.__origSetItemMkt.call(this, k, v);
+        };
+      });
+      await page.evaluate(() => submitQuiz());
+      const failedQuizText = await page.locator('#quiz-result').innerText();
+      assert.equal(failedQuizText.includes('+25 SkillCoins'), false, 'لا يعرض +25 عند فشل الحفظ');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '10');
+      await page.waitForTimeout(2200);
+      assert.equal(await page.locator('#page6.active').isVisible(), true, 'لم ينتقل إلى page8 عند فشل حفظ الاختبار');
+      assert.equal(report.consoleIssues.some((m) => m.includes('[SkillCoins]') && m.includes('write_failed')), true);
+      report.consoleIssues.length = 0;
+
+      await page.evaluate(() => {
+        Storage.prototype.setItem = window.__origSetItemMkt;
+        renderQuizForm();
+      });
+      await selectAllCorrectAnswers();
+      await page.evaluate(() => submitQuiz());
+      assert.match(await page.locator('#quiz-result').innerText(), /\+25 SkillCoins/);
+      assert.equal(await page.locator('#header-coin-value').innerText(), '35');
+      await page.waitForSelector('#page8.active', { state: 'visible', timeout: 5000 });
+      assert.match(await page.locator('#plan-subtitle').innerText(), /100%/);
+
+      // 3) سلسلة الـ 7 خطوات الإلزامية لـ mktConfirmedBudget في المتصفح الحقيقي:
+      // الرصيد الآن 35 — نخصص كامل الرصيد (35) في الحملة، ونسقط حفظ mktState المؤكد بعد نجاح خصم الرصيد!
+      await page.evaluate(() => navigateTo('page10'));
+      await page.waitForSelector('#mkt-phase-1', { state: 'visible' });
+      await page.locator('#mkt-campaigns-grid .product-card').nth(1).click(); // food
+      await page.locator('#mkt-phase-1 button.btn-primary').click();
+      await page.locator('#mkt-age-options .option-card', { hasText: '18-45' }).click();
+      await page.locator('#mkt-interest-options .option-card').nth(1).click(); // food
+      await page.locator('#mkt-phase-2 button.btn-primary').click();
+      await page.waitForSelector('#mkt-phase-3', { state: 'visible' });
+
+      await page.fill('#mkt-ad-facebook', '15');
+      await page.fill('#mkt-ad-google', '20');
+      await page.evaluate(() => {
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'skillcompass_mktsim' && v.includes('"budgetConfirmed":true')) {
+            throw new Error('PostDeductMktSaveFailed');
+          }
+          return window.__origSetItemMkt.call(this, k, v);
+        };
+      });
+
+      const budgetOk = await page.evaluate(() => confirmMktBudget());
+      assert.equal(budgetOk, false);
+      assert.equal(report.consoleIssues.some((m) => m.includes('[MarketingSim]') && m.includes('write_failed')), true);
+      report.consoleIssues.length = 0;
+
+      await page.evaluate(() => {
+        Storage.prototype.setItem = window.__origSetItemMkt;
+      });
+
+      // التحقق من الخطوات 1-4 في التخزين
+      const midSnap = await page.evaluate(() => ({
+        mkt: JSON.parse(localStorage.getItem('skillcompass_mktsim')),
+        progress: JSON.parse(localStorage.getItem('skillcompass_progress')),
+      }));
+      assert.ok(midSnap.mkt.mktRunId && midSnap.mkt.mktRunId.startsWith('mkt_'));
+      assert.equal(midSnap.mkt.budgetConfirmed, false);
+      assert.equal(midSnap.progress.skillCoins, 0, 'خُصم الرصيد مرة واحدة (35 -> 0)');
+      assert.deepEqual(midSnap.progress.mktConfirmedBudget, { runId: midSnap.mkt.mktRunId, spend: 35 });
+
+      // الخطوة 5: تنفيذ حفظ آخر على skillcompass_progress (إكمال الدرس الثاني +10) والتأكد من بقاء mktConfirmedBudget!
+      await page.evaluate(() => openSpecificLesson(1));
+      await page.evaluate(() => completeCurrentLesson());
+      assert.equal(await page.locator('#header-coin-value').innerText(), '10');
+      const afterSecondLesson = await page.evaluate(() => JSON.parse(localStorage.getItem('skillcompass_progress')));
+      assert.deepEqual(
+        afterSecondLesson.mktConfirmedBudget,
+        { runId: midSnap.mkt.mktRunId, spend: 35 },
+        'بقي سجل mktConfirmedBudget محفوظاً بعد حفظ لاحق على skillcompass_progress'
+      );
+
+      // الخطوتان 6 و7: Refresh حقيقي ثم فتح #page10 يستعيد الميزانية المؤكدة دون خصم جديد!
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page10'));
+      await page.waitForSelector('#mkt-phase-4', { state: 'visible' });
+      const reconciled = await page.evaluate(() => ({
+        phase: mktState.phase,
+        budgetConfirmed: mktState.budgetConfirmed,
+        totalSpend: mktState.totalSpend,
+        coins: userProgress.skillCoins,
+      }));
+      assert.deepEqual(reconciled, {
+        phase: 4,
+        budgetConfirmed: true,
+        totalSpend: 35,
+        coins: 10,
+      });
+      assert.equal(await page.locator('#header-coin-value').innerText(), '10');
+      assert.equal(await noOverflow(page), true);
+      expectClean(report);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`[${vp.name}] المرحلة 5: نهاية محاكاة التسويق (#page10) عبر الانقطاع الجزئي و Refresh حقيقي وبوابة showCoinFly وإعادة محاولة save_failed`, async () => {
+    const { context, page, report } = await openPage(vp);
+    try {
+      const mktIds = await page.evaluate(() => SKILL_DATABASE.marketing.lessons.map((l) => l.id));
+
+      // 1) انقطاع حفظ التقرير النهائي بعد حفظ completionPending ومنح المكافأة (+60): لا coin-fly، وبعد Refresh تستعاد نفس النتيجة بحالة restored_for_run دون منح ثانٍ
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'سارة', email: 'sara@example.com', skill: 'marketing', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: [],
+          quizPassedLessons: [],
+          skillCoins: 100,
+          lastQuizResult: null,
+          progressSkill: 'marketing',
+          simulationUnlocked: { marketing: true },
+        },
+      });
+      await page.evaluate(() => navigateTo('page10'));
+      await page.locator('#mkt-campaigns-grid .product-card').nth(1).click(); // food
+      await page.locator('#mkt-phase-1 button.btn-primary').click();
+      await page.locator('#mkt-age-options .option-card', { hasText: '18-45' }).click();
+      await page.locator('#mkt-interest-options .option-card').nth(1).click(); // food
+      await page.locator('#mkt-phase-2 button.btn-primary').click();
+      await page.fill('#mkt-ad-google', '40');
+      await page.evaluate(() => updateMktAdTotal());
+      await page.click('#mkt-confirm-budget'); // الرصيد = 60
+      await page.locator('#mkt-creative-options .option-card').nth(0).click(); // offer
+
+      // نعترض حفظ التقرير النهائي (phase:8 && completionPending:false) ليفشل بعد نجاح منح المكافأة
+      await page.evaluate(() => {
+        window.__origSetItemMkt2 = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'skillcompass_mktsim' && v.includes('"phase":8') && v.includes('"completionPending":false')) {
+            throw new Error('MktFinalReportSaveFailed');
+          }
+          return window.__origSetItemMkt2.call(this, k, v);
+        };
+      });
+
+      await page.locator('#mkt-phase-4 button.btn-primary').click();
+      // نقدم مؤقت البداية لتسريع الاختبار مع الحفاظ على المرور الفعلي بـ resumeMktSimulation
+      await page.evaluate(() => {
+        mktState.simulationStartedAt = Date.now() - 7000;
+        window.__origSetItemMkt2.call(localStorage, 'skillcompass_mktsim', JSON.stringify(mktState));
+        renderMarketingSim();
+      });
+
+      await page.waitForSelector('#mkt-phase-8', { state: 'visible' });
+      assert.equal(await page.locator('#mkt-reward-status').getAttribute('data-reward-status'), 'pending_finalize');
+      assert.equal(await page.locator('.coin-fly').count(), 0, 'لا تعمل showCoinFly قبل نجاح حفظ التقرير النهائي');
+      assert.equal(report.consoleIssues.some((m) => m.includes('[MarketingSim]') && m.includes('write_failed')), true);
+      report.consoleIssues.length = 0;
+
+      const snapBeforeReload = await page.evaluate(() => ({
+        mktRunId: mktState.mktRunId,
+        scores: mktState.scores,
+        week1: mktState.week1,
+        week2: mktState.week2,
+        totalRevenue: mktState.totalRevenue,
+        coins: JSON.parse(localStorage.getItem('skillcompass_progress')).skillCoins,
+      }));
+      assert.equal(snapBeforeReload.coins, 120);
+
+      // Refresh حقيقي (يعيد Storage.prototype.setItem السليم تلقائياً) ثم فتح #page10
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page10'));
+      await page.waitForSelector('#mkt-phase-8', { state: 'visible' });
+      assert.equal(await page.locator('#mkt-reward-status').getAttribute('data-reward-status'), 'restored_for_run');
+      assert.equal(await page.locator('.coin-fly').count(), 0, 'لا تعمل coin-fly عند الاستعادة بعد Refresh');
+
+      const snapAfterReload = await page.evaluate(() => ({
+        mktRunId: mktState.mktRunId,
+        scores: mktState.scores,
+        week1: mktState.week1,
+        week2: mktState.week2,
+        totalRevenue: mktState.totalRevenue,
+        coins: JSON.parse(localStorage.getItem('skillcompass_progress')).skillCoins,
+      }));
+      assert.deepEqual(snapAfterReload, snapBeforeReload, 'تطابق تام للنتائج والدرجات والرصيد دون إعادة الحملة أو المنح مرتين');
+      assert.equal(await noOverflow(page), true);
+      expectClean(report);
+
+      // 2) فشل حفظ المكافأة save_failed ثم Refresh حقيقي ثم زر إعادة المحاولة ينجح ويشغّل coin-fly مرة واحدة
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'سارة', email: 'sara@example.com', skill: 'marketing', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: [],
+          quizPassedLessons: [],
+          skillCoins: 80,
+          lastQuizResult: null,
+          progressSkill: 'marketing',
+          simulationUnlocked: { marketing: true },
+        },
+      });
+      await page.evaluate(() => navigateTo('page10'));
+      await page.locator('#mkt-campaigns-grid .product-card').nth(1).click();
+      await page.locator('#mkt-phase-1 button.btn-primary').click();
+      await page.locator('#mkt-age-options .option-card', { hasText: '18-45' }).click();
+      await page.locator('#mkt-interest-options .option-card').nth(1).click();
+      await page.locator('#mkt-phase-2 button.btn-primary').click();
+      await page.fill('#mkt-ad-google', '40');
+      await page.evaluate(() => updateMktAdTotal());
+      await page.click('#mkt-confirm-budget'); // الرصيد = 40
+      await page.locator('#mkt-creative-options .option-card').nth(0).click();
+      await page.locator('#mkt-phase-4 button.btn-primary').click();
+
+      await page.evaluate(() => {
+        window.__origSetItemMkt3 = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'skillcompass_progress') throw new Error('RewardWriteFail');
+          return window.__origSetItemMkt3.call(this, k, v);
+        };
+        mktState.simulationStartedAt = Date.now() - 7000;
+        window.__origSetItemMkt3.call(localStorage, 'skillcompass_mktsim', JSON.stringify(mktState));
+        renderMarketingSim();
+      });
+
+      await page.waitForSelector('#mkt-phase-8', { state: 'visible' });
+      assert.equal(await page.locator('#mkt-reward-status').getAttribute('data-reward-status'), 'save_failed');
+      assert.equal(await page.locator('.coin-fly').count(), 0);
+      assert.equal(report.consoleIssues.some((m) => m.includes('[SkillCoins]') && m.includes('write_failed')), true);
+      report.consoleIssues.length = 0;
+
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page10'));
+      await page.waitForSelector('#mkt-phase-8', { state: 'visible' });
+      assert.equal(await page.locator('#mkt-reward-status').getAttribute('data-reward-status'), 'save_failed');
+      await page.click('#mkt-retry-reward-btn');
+      assert.equal(await page.locator('#mkt-reward-status').getAttribute('data-reward-status'), 'granted');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '100');
+      assert.equal(await page.locator('.coin-fly').count(), 1, 'تعمل coin-fly مرة واحدة بعد نجاح حفظ المكافأة والتقرير معاً');
+      assert.equal(await noOverflow(page), true);
+      expectClean(report);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`[${vp.name}] مراجعة المرحلة 5: منع الخصم المزدوج عند فشل المصالحة المتكرر (مع rollback وبعد Refresh) والتحقق الصارم من العلامات المنطقية`, async () => {
+    const { context, page, report } = await openPage(vp);
+    try {
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'سارة', email: 'sara@example.com', skill: 'marketing', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: [],
+          quizPassedLessons: [],
+          skillCoins: 100,
+          lastQuizResult: null,
+          progressSkill: 'marketing',
+          simulationUnlocked: { marketing: true },
+        },
+      });
+
+      // 1) رصيد 100 وميزانية 20: نجاح الخصم وحفظ mktConfirmedBudget ثم فشل حفظ mktState المؤكد
+      await page.evaluate(() => navigateTo('page10'));
+      await page.locator('#mkt-campaigns-grid .product-card').nth(1).click();
+      await page.locator('#mkt-phase-1 button.btn-primary').click();
+      await page.locator('#mkt-age-options .option-card', { hasText: '18-45' }).click();
+      await page.locator('#mkt-interest-options .option-card').nth(1).click();
+      await page.locator('#mkt-phase-2 button.btn-primary').click();
+      await page.fill('#mkt-ad-facebook', '20');
+      await page.evaluate(() => updateMktAdTotal());
+
+      await page.evaluate(() => {
+        window.__origSet = Storage.prototype.setItem;
+        window.__origGet = Storage.prototype.getItem;
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'skillcompass_mktsim' && v.includes('"budgetConfirmed":true')) {
+            throw new Error('InitialConfirmedSaveFailed');
+          }
+          return window.__origSet.call(this, k, v);
+        };
+      });
+
+      assert.equal(await page.evaluate(() => confirmMktBudget()), false);
+      assert.equal(await page.locator('#header-coin-value').innerText(), '80', 'خُصم 20 مرة واحدة فقط (100 -> 80)');
+      report.consoleIssues.length = 0;
+
+      // 2) محاولة مصالحة تالية تفشل عبر readback_failed مع نجاح rollback، ثم confirmMktBudget يتوقف فوراً دون أي خصم إضافي!
+      await page.evaluate(() => {
+        let armed = false;
+        let failOnce = false;
+        Storage.prototype.setItem = function (k, v) {
+          window.__origSet.call(this, k, v);
+          if (k === 'skillcompass_mktsim' && v.includes('"budgetConfirmed":true') && !armed) {
+            armed = true;
+            failOnce = true;
+          }
+        };
+        Storage.prototype.getItem = function (k) {
+          if (k === 'skillcompass_mktsim' && failOnce) {
+            failOnce = false;
+            throw new Error('ReconcileReadbackFailed');
+          }
+          return window.__origGet.call(this, k);
+        };
+      });
+
+      const recStatus = await page.evaluate(() => mktReconcileConfirmedBudget());
+      assert.equal(recStatus.status, 'reconcile_save_failed');
+      assert.equal(recStatus.saveError.rollback, 'restored');
+
+      // إعادة تسليح الفشل واستدعاء confirmMktBudget مجدداً
+      await page.evaluate(() => {
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'skillcompass_mktsim' && v.includes('"budgetConfirmed":true')) {
+            throw new Error('SecondReconcileWriteFailed');
+          }
+          return window.__origSet.call(this, k, v);
+        };
+        Storage.prototype.getItem = window.__origGet;
+      });
+      assert.equal(await page.evaluate(() => confirmMktBudget()), false);
+      assert.equal(await page.locator('#mkt-error-budget').isVisible(), true);
+      assert.equal(await page.locator('#header-coin-value').innerText(), '80', 'بقي الرصيد 80 دون خصم مزدوج');
+      report.consoleIssues.length = 0;
+
+      // 3) Refresh حقيقي (يعيد التخزين للعمل) ثم فتح #page10 ينجح في المصالحة وينتقل للمرحلة 4 برصيد 80!
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page10'));
+      await page.waitForSelector('#mkt-phase-4', { state: 'visible' });
+      assert.equal(await page.locator('#header-coin-value').innerText(), '80');
+      assert.equal(await page.evaluate(() => mktState.budgetConfirmed), true);
+      assert.equal(await page.evaluate(() => mktState.totalSpend), 20);
+
+      // 4) التحقق الصارم من العلامات النصية ("false") عبر Refresh حقيقي
+      await page.evaluate(() => {
+        const raw = JSON.parse(localStorage.getItem('skillcompass_mktsim'));
+        raw.phase = 5;
+        raw.selectedCreative = 'offer';
+        raw.simulationStartedAt = Date.now() - 3000;
+        raw.simulationResultsReady = 'false';
+        raw.completionPending = 'false';
+        localStorage.setItem('skillcompass_mktsim', JSON.stringify(raw));
+      });
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => navigateTo('page10'));
+      await page.waitForSelector('#mkt-phase-6', { state: 'visible' });
+      const afterStrictReload = await page.evaluate(() => ({
+        phase: mktState.phase,
+        simulationResultsReady: mktState.simulationResultsReady,
+        completionPending: mktState.completionPending,
+        hasWeek1: Boolean(mktState.week1 && mktState.week1.impressions > 0),
+        coins: userProgress.skillCoins,
+      }));
+      assert.deepEqual(afterStrictReload, {
+        phase: 6,
+        simulationResultsReady: true,
+        completionPending: false,
+        hasWeek1: true,
+        coins: 80,
+      });
+      assert.equal(await noOverflow(page), true);
+      expectClean(report);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`[${vp.name}] مراجعة المرحلة 5 (silentToast): مراقبة showToast عند انقطاع حفظ التقرير النهائي وإعادة المحاولة والاستعادة بعد Refresh`, async () => {
+    const { context, page, report } = await openPage(vp);
+    try {
+      await page.addInitScript(() => {
+        window.__capturedToasts = [];
+        window.addEventListener('DOMContentLoaded', () => {
+          const origToast = window.showToast;
+          if (typeof origToast === 'function') {
+            window.showToast = function (msg) {
+              window.__capturedToasts.push(String(msg));
+              return origToast.apply(this, arguments);
+            };
+          }
+        });
+      });
+
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'سارة', email: 'sara@example.com', skill: 'marketing', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: [],
+          quizPassedLessons: [],
+          skillCoins: 100,
+          lastQuizResult: null,
+          progressSkill: 'marketing',
+          simulationUnlocked: { marketing: true },
+        },
+      });
+
+      // إعداد حملة غذائية متطابقة (+60) حتى نهاية الأسبوع الثاني
+      await page.evaluate(() => navigateTo('page10'));
+      await page.locator('#mkt-campaigns-grid .product-card').nth(1).click();
+      await page.locator('#mkt-phase-1 button.btn-primary').click();
+      await page.locator('#mkt-age-options .option-card', { hasText: '18-45' }).click();
+      await page.locator('#mkt-interest-options .option-card').nth(1).click();
+      await page.locator('#mkt-phase-2 button.btn-primary').click();
+      await page.fill('#mkt-ad-google', '40');
+      await page.evaluate(() => updateMktAdTotal());
+      await page.click('#mkt-confirm-budget');
+      await page.locator('#mkt-creative-options .option-card').nth(0).click();
+      await page.locator('#mkt-phase-4 button.btn-primary').click();
+
+      // 1) نجاح حفظ المكافأة (+60) ثم فشل حفظ التقرير النهائي: لا تظهر أي رسالة نجاح للمكافأة ولا coin-fly
+      const splitSnapshot = await page.evaluate(() => {
+        window.__capturedToasts.length = 0;
+        const origAward = window.awardSimulationReward;
+        window.__awardSilentFlags = [];
+        window.awardSimulationReward = function (opts) {
+          window.__awardSilentFlags.push(Boolean(opts && opts.silentToast));
+          const res = origAward.apply(this, arguments);
+          if (res && res.ok && res.status === 'granted' && !(opts && opts.silentToast)) {
+            window.showToast('تم حفظ المكافأة بنجاح (+' + res.amount + ' SkillCoins)');
+          }
+          return res;
+        };
+        const origSet = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'skillcompass_mktsim' && v.includes('"phase":8') && v.includes('"completionPending":false')) {
+            throw new Error('FinalReportWriteFail');
+          }
+          return origSet.call(this, k, v);
+        };
+        mktState.simulationStartedAt = Date.now() - 7000;
+        saveMktState();
+        renderMarketingSim();
+        Storage.prototype.setItem = origSet;
+        return {
+          toasts: [...window.__capturedToasts],
+          silentFlags: [...window.__awardSilentFlags],
+          progressRaw: localStorage.getItem('skillcompass_progress'),
+          mktRaw: localStorage.getItem('skillcompass_mktsim'),
+        };
+      });
+
+      assert.deepEqual(splitSnapshot.silentFlags, [true], 'استُدعي awardSimulationReward بـ silentToast: true');
+      assert.equal(
+        splitSnapshot.toasts.some((m) => /تم حفظ المكافأة بنجاح|تمت إضافة|مبروك|\+\s*60/.test(m)),
+        false,
+        'لم تظهر أي رسالة نجاح للمكافأة قبل حفظ التقرير النهائي'
+      );
+      assert.equal(splitSnapshot.toasts.some((m) => /تعذر حفظ/.test(m)), true, 'بقي تنبيه خطأ فشل الحفظ ظاهراً');
+      assert.equal(await page.locator('#mkt-reward-status').getAttribute('data-reward-status'), 'pending_finalize');
+      assert.equal(await page.locator('.coin-fly').count(), 0);
+      report.consoleIssues.length = 0;
+
+      // 2) إعادة المحاولة في الجلسة نفسها ونجاح حفظ التقرير النهائي: يظهر التقرير بالحالة الصحيحة وتعمل coin-fly مرة واحدة فقط
+      await page.evaluate(() => { window.__capturedToasts.length = 0; });
+      await page.click('#mkt-retry-reward-btn');
+      assert.equal(await page.locator('#mkt-reward-status').getAttribute('data-reward-status'), 'granted');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '120');
+      assert.equal(await page.locator('.coin-fly').count(), 1, 'عملت coin-fly مرة واحدة فقط بعد نجاح حفظ المفتاحين');
+      const retryToasts = await page.evaluate(() => [...window.__capturedToasts]);
+      assert.equal(retryToasts.length, 0);
+
+      // 3) إعادة نفس لقطة الانقطاع ثم Refresh واستعادة المكافأة: لا تظهر رسالة نجاح جديدة ولا coin-fly
+      await page.evaluate(({ pRaw, mRaw }) => {
+        localStorage.setItem('skillcompass_progress', pRaw);
+        localStorage.setItem('skillcompass_mktsim', mRaw);
+      }, { pRaw: splitSnapshot.progressRaw, mRaw: splitSnapshot.mktRaw });
+
+      await page.reload({ waitUntil: 'load' });
+      await page.evaluate(() => {
+        window.__capturedToasts.length = 0;
+        navigateTo('page10');
+      });
+      await page.waitForSelector('#mkt-phase-8', { state: 'visible' });
+      const reloadToasts = await page.evaluate(() => [...window.__capturedToasts]);
+      assert.equal(reloadToasts.length, 0, 'لا تظهر أي رسالة نجاح جديدة بعد Refresh واستعادة المكافأة');
+      assert.equal(await page.locator('#mkt-reward-status').getAttribute('data-reward-status'), 'restored_for_run');
+      assert.equal(await page.locator('.coin-fly').count(), 0, 'لا تعمل coin-fly عند الاستعادة بعد Refresh');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '120');
+      assert.equal(await noOverflow(page), true);
+      expectClean(report);
+    } finally {
+      await context.close();
+    }
+  });
 }
 
 test('خادم الاختبار يرفض أي مسار يتجاوز مجلد المشروع (404) حتى لو كان الملف موجوداً', async () => {

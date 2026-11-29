@@ -6,7 +6,11 @@
     "node": "26.x"
   },
   "scripts": {
+    "test:lib": "node --require ../.github/scripts/block-test-network.cjs --test lib/*.test.js",
+    "test:api": "node --require ../.github/scripts/block-test-network.cjs --test api/*.test.js",
+    "test": "node --require ../.github/scripts/block-test-network.cjs --test lib/*.test.js api/*.test.js",
     "test:e2e:qa": "node --test e2e/qa-browser.test.cjs",
+    "test:ci": "npm test && npm run test:e2e:qa",
     "qa:install-browser": "npx playwright install chromium"
   },
   "devDependencies": {

@@ -1,34 +1,46 @@
 name: QA V6 Node 26 Validation
 
 on:
-  push:
-    branches:
-      - qa/v6-node26-validation
-      - fix/qa-v6-review-followups
-      - fix/progress-skill-whitelist
   workflow_dispatch:
+    inputs:
+      preview_url:
+        description: 'Optional HTTPS *.vercel.app URL to run live AI Teacher Preview API smoke test'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: qa-v6-validation-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
-      - name: Check out validation branch
+      - name: Check out branch
         uses: actions/checkout@v4
+
       - name: Set up Node.js 26
         uses: actions/setup-node@v4
         with:
           node-version: 26.x
+          cache: npm
+          cache-dependency-path: skillcompass-gate6-vercel/package-lock.json
+
       - name: Show runtime versions
         run: |
           node --version
           npm --version
+
       - name: Install from the committed lockfile
         working-directory: skillcompass-gate6-vercel
         run: npm ci
-      - name: Verify committed lockfile reproducibility
+
+      - name: Verify committed lockfile structure and integrity
         working-directory: skillcompass-gate6-vercel
         run: |
           node <<'NODE'
@@ -44,28 +56,95 @@ jobs:
             if (!entry.integrity?.startsWith('sha512-')) throw new Error(name + ' requires sha512 integrity');
           }
           NODE
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           git diff --exit-code -- package-lock.json
+
       - name: Install Chromium
         working-directory: skillcompass-gate6-vercel
         run: npx playwright install --with-deps chromium
-      - name: Run affected unit and page tests
-        working-directory: skillcompass-gate6-vercel
-        run: node --test lib/localProfile.test.js lib/marketingBudget.test.js lib/indexPage.test.js
-      - name: Run complete CI test set with network guard
+
+      - name: Run all lib and api tests with network guard
         working-directory: skillcompass-gate6-vercel
         env:
           NODE_OPTIONS: --require=${{ github.workspace }}/.github/scripts/block-test-network.cjs
-        run: node --test lib/scopeGuard.test.js lib/lessonContent.test.js lib/pricingCalculator.test.js api/ai-teacher.test.js api/ai-teacher.realstream.test.js lib/localProfile.test.js lib/marketingBudget.test.js lib/indexPage.test.js
+        run: |
+          set -euo pipefail
+          tap_file="$(mktemp)"
+          trap 'rm -f "$tap_file"' EXIT
+
+          mapfile -t lib_files < <(find lib -maxdepth 1 -type f -name '*.test.js' | LC_ALL=C sort)
+          mapfile -t api_files < <(find api -maxdepth 1 -type f -name '*.test.js' | LC_ALL=C sort)
+          if [ "${#lib_files[@]}" -eq 0 ] || [ "${#api_files[@]}" -eq 0 ]; then
+            echo "::error::Expected test files in both lib/*.test.js and api/*.test.js."
+            exit 1
+          fi
+
+          test_files=("${lib_files[@]}" "${api_files[@]}")
+          echo "Running ${#test_files[@]} offline test files with network guard:"
+          printf ' - %s\n' "${test_files[@]}"
+
+          set +e
+          node --test --test-reporter=tap "${test_files[@]}" | tee "$tap_file"
+          runner_status="${PIPESTATUS[0]}"
+          set -e
+
+          node - "$tap_file" "$runner_status" <<'NODE'
+          const fs = require('node:fs');
+          const tap = fs.readFileSync(process.argv[2], 'utf8');
+          const exitCode = Number(process.argv[3]);
+          const metric = (name) => {
+            const matches = [...tap.matchAll(new RegExp(`^# ${name} (\\d+)$`, 'gm'))];
+            if (matches.length === 0) process.exit(1);
+            return Number(matches[matches.length - 1][1]);
+          };
+          const total = metric('tests');
+          const pass = metric('pass');
+          const fail = metric('fail');
+          const cancelled = metric('cancelled');
+          const skipped = metric('skipped');
+          const todo = metric('todo');
+          const skipOrTodoLine = tap.match(/^(?:ok|not ok)\s+\d+\b.*#\s*(?:SKIP|TODO)\b.*$/im);
+          if (exitCode !== 0 || total <= 0 || fail > 0 || cancelled > 0 || skipped > 0 || todo > 0 || pass !== total || skipOrTodoLine) {
+            console.error(`::error::Validation offline test gate failed (exit=${exitCode}, tests=${total}, pass=${pass}, fail=${fail}, cancelled=${cancelled}, skipped=${skipped}, todo=${todo}).`);
+            process.exit(1);
+          }
+          NODE
+
       - name: Run browser QA on Chromium
         working-directory: skillcompass-gate6-vercel
         run: npm run test:e2e:qa
+
+      - name: Skip Preview API smoke test when preview_url is not provided
+        if: ${{ inputs.preview_url == '' }}
+        run: |
+          echo "::notice::Preview API smoke test was not requested (preview_url input is empty); skipping live Preview API check."
+
       - name: Smoke-test AI Teacher Preview API
+        if: ${{ inputs.preview_url != '' }}
         working-directory: skillcompass-gate6-vercel
         env:
-          AI_TEACHER_PREVIEW_URL: https://skillcompass-skillcompass-gate6-git-6bb482-betehimohammed-9229.vercel.app
+          AI_TEACHER_PREVIEW_URL: ${{ inputs.preview_url }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
-        run: node e2e/preview-api-smoke.cjs
+        run: |
+          set -euo pipefail
+          if [ -z "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]; then
+            echo "::error::VERCEL_AUTOMATION_BYPASS_SECRET is required when preview_url is provided."
+            exit 1
+          fi
+          smoke_log="$(mktemp)"
+          trap 'rm -f "$smoke_log"' EXIT
+          set +e
+          node e2e/preview-api-smoke.cjs 2>&1 | tee "$smoke_log"
+          smoke_status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$smoke_status" -ne 0 ]; then
+            echo "::error::Preview API smoke test exited with status ${smoke_status}."
+            exit "$smoke_status"
+          fi
+          if grep -Eq 'SKIP: Preview is protected' "$smoke_log"; then
+            echo "::error::Preview API smoke test returned SKIP: Preview is protected instead of executing live checks."
+            exit 1
+          fi
+
       - name: Verify production-only install excludes Playwright
         working-directory: skillcompass-gate6-vercel
         run: |
@@ -80,11 +159,3 @@ jobs:
             }
           }
           NODE
-      - name: Upload npm-generated lockfile for review
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: skillcompass-node26-package-lock
-          path: skillcompass-gate6-vercel/package-lock.json
-          if-no-files-found: ignore
-          retention-days: 7
