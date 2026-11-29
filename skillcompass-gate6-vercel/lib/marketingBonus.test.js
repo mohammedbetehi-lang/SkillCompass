@@ -248,3 +248,77 @@ test('keepBonusRecord: العلامة الجديدة في الكائن تغلب 
   const next = { marketingPathBonus: { profileId: 'new' } };
   assert.equal(B.keepBonusRecord(next, stored).marketingPathBonus.profileId, 'new');
 });
+
+test('awardPathBonus مع SkillCoins: نجاح setItem ثم فشل readback وفشل الاستعادة يفعّل storage_uncertain ويمنع أي عملية لاحقة', () => {
+  const S = require('./skillCoins.js');
+  const map = new Map([
+    [PK, JSON.stringify(profile)],
+    [GK, JSON.stringify(fullProgress())],
+  ]);
+  let failReadbackOnce = false;
+  let failRollbackWriteOnce = false;
+  let armed = true;
+
+  const storage = {
+    map,
+    getItem(k) {
+      if (failReadbackOnce && k === GK) {
+        failReadbackOnce = false;
+        throw new Error('ReadbackFailed');
+      }
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      if (failRollbackWriteOnce && k === GK) {
+        failRollbackWriteOnce = false;
+        throw new Error('RollbackWriteFailed');
+      }
+      map.set(k, String(v));
+      if (armed && k === GK) {
+        armed = false;
+        failReadbackOnce = true;
+        failRollbackWriteOnce = true;
+      }
+    },
+    removeItem(k) { map.delete(k); },
+  };
+
+  const memProgress = fullProgress();
+  const res = B.awardPathBonus({
+    storage,
+    profileKey: PK,
+    progressKey: GK,
+    profile,
+    progress: memProgress,
+    skill,
+    skillKey: 'marketing',
+    now: NOW,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'progress_save_failed');
+  assert.equal(res.saveErrorCode, 'readback_failed');
+  assert.equal(res.restored, false);
+  assert.equal(res.rollback, 'rollback_write_failed');
+  assert.equal(res.storageUncertain, true);
+  assert.equal(memProgress.skillCoins, 100, 'لم يتغير الرصيد في الذاكرة');
+  assert.equal(memProgress.marketingPathBonus, undefined);
+
+  // حتى بعد عودة getItem للعمل، يبقى القفل نشطاً في SkillCoins ويرفض أي منح لاحق
+  assert.equal(S.isStorageUncertain(storage, GK), true);
+  assert.equal(S.inspectContext(storage, memProgress, GK).code, 'storage_uncertain');
+
+  const secondTry = B.awardPathBonus({
+    storage,
+    profileKey: PK,
+    progressKey: GK,
+    profile,
+    progress: memProgress,
+    skill,
+    skillKey: 'marketing',
+    now: NOW,
+  });
+  assert.equal(secondTry.ok, false);
+  assert.equal(secondTry.code, 'storage_uncertain');
+  assert.equal(secondTry.storageUncertain, true);
+});

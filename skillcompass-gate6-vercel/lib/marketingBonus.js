@@ -12,6 +12,9 @@
 'use strict';
 const PATH_BONUS_AMOUNT = 100;
 const RECORD_FIELD = 'marketingPathBonus';
+const defaultSkillCoins = (typeof module !== 'undefined' && module.exports)
+  ? require('./skillCoins.js')
+  : (typeof window !== 'undefined' ? window.SkillCoins : null);
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -100,22 +103,53 @@ function keepBonusRecord(nextProgress, storedRaw) {
   return { ...nextProgress, [RECORD_FIELD]: stored[RECORD_FIELD] };
 }
 
-// حفظ قيمة واحدة مع قراءة الرجوع للتأكد. لا يعدّل الكائن المُمرَّر.
+// حفظ قيمة واحدة مع فصل خطأ الكتابة عن خطأ قراءة الرجوع للتأكد. لا يعدّل الكائن المُمرَّر.
 function commitValue(storage, key, value) {
-  const raw = JSON.stringify(value);
+  if (!storage || typeof storage.setItem !== 'function' || typeof storage.getItem !== 'function') {
+    return { ok: false, code: 'storage_unavailable', wrote: false };
+  }
+  let raw;
+  try {
+    raw = JSON.stringify(value);
+  } catch (e) {
+    return { ok: false, code: 'write_failed', wrote: false };
+  }
+  if (typeof raw !== 'string') return { ok: false, code: 'write_failed', wrote: false };
   try {
     storage.setItem(key, raw);
-    if (storage.getItem(key) !== raw) return { ok: false, code: 'readback_mismatch' };
-    return { ok: true, code: 'saved' };
   } catch (e) {
-    return { ok: false, code: 'write_failed' };
+    return { ok: false, code: 'write_failed', wrote: false };
   }
+  let readBack;
+  try {
+    readBack = storage.getItem(key);
+  } catch (e) {
+    return { ok: false, code: 'readback_failed', wrote: true };
+  }
+  if (readBack !== raw) return { ok: false, code: 'readback_mismatch', wrote: true };
+  return { ok: true, code: 'saved', wrote: true };
 }
 
-// التنسيق الكامل: ينشئ المعرّف إن لزم (ويحفظه أولاً)، ثم يحسب المنح، ثم يحفظ التقدم مرة واحدة.
+// التنسيق الكامل: ينشئ المعرّف إن لزم (ويحفظه أولاً)، ثم يحسب المنح، ثم يحفظ التقدم مرة واحدة
+// عبر طبقة SkillCoins.commitProgress لضمان الاستعادة أو تفعيل storage_uncertain عند فشل التحقق.
 // لا تُحدَّث الحالة في الصفحة إلا إذا عاد ok: true.
 function awardPathBonus(opts) {
-  const { storage, profileKey, progressKey, profile, progress, skill, skillKey, now, makeId } = opts;
+  const { storage, profileKey, progressKey, profile, progress, skill, skillKey, now, makeId, skillCoins } = opts;
+  const sc = skillCoins !== undefined ? skillCoins : defaultSkillCoins;
+  if (sc && typeof sc.isStorageUncertain === 'function' && sc.isStorageUncertain(storage, progressKey)) {
+    const u = typeof sc.getStorageUncertainty === 'function' ? sc.getStorageUncertainty(storage, progressKey) : null;
+    return {
+      ok: false,
+      code: 'storage_uncertain',
+      rollback: 'not_needed',
+      restored: null,
+      storageUncertain: true,
+      detail: u && u.detail,
+      amount: 0,
+      profile,
+      progress,
+    };
+  }
   let current = profile;
   if (hasProfileIdentity(current) && !isNonEmptyString(current.profileId)) {
     const withId = withProfileId(current, makeId);
@@ -126,6 +160,48 @@ function awardPathBonus(opts) {
   }
   const claim = claimPathBonus(current, progress, skill, skillKey, now);
   if (!claim.ok) return { ok: false, code: claim.code, amount: 0, profile: current, progress };
+
+  if (sc && typeof sc.commitProgress === 'function') {
+    if (storage && typeof storage.getItem === 'function') {
+      try {
+        const rawStored = storage.getItem(progressKey);
+        if (typeof rawStored === 'string') {
+          const parsedStored = JSON.parse(rawStored);
+          if (isPlainObject(parsedStored)) {
+            const storedRec = parsedStored[RECORD_FIELD];
+            if (storedRec !== undefined && storedRec !== null) {
+              if (!isPlainObject(storedRec) || storedRec.profileId === current.profileId) {
+                return { ok: false, code: 'already_claimed', amount: 0, profile: current, progress };
+              }
+            }
+          }
+        }
+      } catch (e) { /* يُفحص فشل القراءة أو فساد JSON داخل commitProgress */ }
+    }
+    const committed = sc.commitProgress(storage, claim.progress, {
+      progressKey,
+      keepBonusRecord,
+    });
+    if (!committed.ok) {
+      const code = committed.code === 'storage_uncertain'
+        ? 'storage_uncertain'
+        : (committed.status === 'invalid_balance' ? 'untrusted_balance' : 'progress_save_failed');
+      return {
+        ok: false,
+        code,
+        saveErrorCode: committed.code,
+        rollback: committed.rollback,
+        restored: committed.restored,
+        storageUncertain: Boolean(committed.storageUncertain),
+        detail: committed.detail,
+        amount: 0,
+        profile: current,
+        progress,
+      };
+    }
+    return { ok: true, code: 'granted', amount: claim.amount, profile: current, progress: committed.progress };
+  }
+
   if (!commitValue(storage, progressKey, claim.progress).ok) {
     return { ok: false, code: 'progress_save_failed', amount: 0, profile: current, progress };
   }

@@ -2,13 +2,25 @@ name: Scope Guard Tests
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - 'integration/**'
   pull_request:
-    branches: [main]
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scope-guard-tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Get project
@@ -19,8 +31,82 @@ jobs:
         with:
           node-version: 26.x
 
-      - name: Run local tests
+      - name: Run discovered lib and api tests with network guard
         working-directory: skillcompass-gate6-vercel
         env:
           NODE_OPTIONS: --require=${{ github.workspace }}/.github/scripts/block-test-network.cjs
-        run: node --test lib/scopeGuard.test.js lib/lessonContent.test.js lib/pricingCalculator.test.js api/ai-teacher.test.js api/ai-teacher.realstream.test.js lib/localProfile.test.js lib/marketingBudget.test.js lib/indexPage.test.js lib/skillCoins.test.js lib/marketingBonus.test.js
+        run: |
+          set -euo pipefail
+          tap_file="$(mktemp)"
+          trap 'rm -f "$tap_file"' EXIT
+
+          mapfile -t lib_files < <(find lib -maxdepth 1 -type f -name '*.test.js' | LC_ALL=C sort)
+          mapfile -t api_files < <(find api -maxdepth 1 -type f -name '*.test.js' | LC_ALL=C sort)
+          if [ "${#lib_files[@]}" -eq 0 ] || [ "${#api_files[@]}" -eq 0 ]; then
+            echo "::error::Expected test files in both lib/*.test.js (found ${#lib_files[@]}) and api/*.test.js (found ${#api_files[@]})."
+            exit 1
+          fi
+
+          test_files=("${lib_files[@]}" "${api_files[@]}")
+          echo "Discovered ${#test_files[@]} offline test files (${#lib_files[@]} lib + ${#api_files[@]} api):"
+          printf ' - %s\n' "${test_files[@]}"
+
+          set +e
+          node --test --test-reporter=tap "${test_files[@]}" | tee "$tap_file"
+          runner_status="${PIPESTATUS[0]}"
+          set -e
+
+          node - "$tap_file" "$runner_status" <<'NODE'
+          const fs = require('node:fs');
+          const http = require('node:http');
+
+          let guardActive = false;
+          try {
+            http.get('http://127.0.0.1:1');
+          } catch (err) {
+            guardActive = /Network disabled during tests/.test(String(err && err.message));
+          }
+          if (!guardActive) {
+            console.error('::error::Network guard (block-test-network.cjs) is not active.');
+            process.exit(1);
+          }
+
+          const tap = fs.readFileSync(process.argv[2], 'utf8');
+          const exitCode = Number(process.argv[3]);
+
+          const metric = (name) => {
+            const matches = [...tap.matchAll(new RegExp(`^# ${name} (\\d+)$`, 'gm'))];
+            if (matches.length === 0) {
+              console.error(`::error::Missing TAP summary metric: # ${name}`);
+              process.exit(1);
+            }
+            return Number(matches[matches.length - 1][1]);
+          };
+
+          const total = metric('tests');
+          const pass = metric('pass');
+          const fail = metric('fail');
+          const cancelled = metric('cancelled');
+          const skipped = metric('skipped');
+          const todo = metric('todo');
+          const skipOrTodoLine = tap.match(/^(?:ok|not ok)\s+\d+\b.*#\s*(?:SKIP|TODO)\b.*$/im);
+
+          if (
+            exitCode !== 0 ||
+            total <= 0 ||
+            fail > 0 ||
+            cancelled > 0 ||
+            skipped > 0 ||
+            todo > 0 ||
+            pass !== total ||
+            skipOrTodoLine
+          ) {
+            console.error(
+              `::error::CI test gate failed (exit=${exitCode}, tests=${total}, pass=${pass}, fail=${fail}, cancelled=${cancelled}, skipped=${skipped}, todo=${todo}` +
+              (skipOrTodoLine ? `, directive="${skipOrTodoLine[0]}"` : '') + ')'
+            );
+            process.exit(1);
+          }
+
+          console.log(`PASS: ${pass}/${total} offline tests succeeded with 0 fail, 0 skipped, 0 todo.`);
+          NODE
