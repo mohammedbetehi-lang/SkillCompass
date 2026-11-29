@@ -5107,3 +5107,204 @@ test('مراجعة المرحلة 5 (silentToast في mktResolveReward): مرا�
   assert.equal(countCoinFlies(pageFailReward), 1, 'عملت coin-fly مرة واحدة فقط بعد نجاح إعادة المحاولة');
 });
 
+// ───────── BUG-01 Regression: Lesson Quiz Recovery (States A / B / C) ─────────
+
+test('BUG-01 Test 1: Refresh أو مغادرة الصفحة بعد إكمال الدرس يستعيدان الاختبار تلقائياً دون تكرار +10، وبعد اجتياز الاختبار (+25) لا يُفرض الاختبار مجدداً بعد Refresh', () => {
+  const local = seedStorage({
+    profile: MARKETING_PROFILE,
+    progress: { completedLessons: [], quizPassedLessons: [], skillCoins: 0, lastQuizResult: null, progressSkill: 'marketing' },
+  });
+
+  // الحالة A: الدرس غير مكتمل -> الزر مفعل والاختبار مخفي
+  const page1 = loadPage({ local });
+  page1.g('openSpecificLesson(0)');
+  assert.equal(page1.getEl('btn-complete-lesson').disabled, false);
+  assert.equal(page1.getEl('quiz-section').style.display, 'none');
+
+  // إكمال الدرس الأول -> +10 مرة واحدة وفتح الاختبار (الحالة B)
+  assert.equal(page1.g('completeCurrentLesson()'), true);
+  assert.equal(page1.g('userProgress.skillCoins'), 10);
+  assert.equal(page1.getEl('btn-complete-lesson').disabled, true);
+  assert.equal(page1.getEl('quiz-section').style.display, 'block');
+  assert.equal(page1.getEl('quiz-questions').children.length, 5);
+
+  // مغادرة صفحة الدرس إلى لوحة التحكم ثم العودة إليها في نفس الجلسة
+  page1.g("navigateTo('page5')");
+  page1.g('openSpecificLesson(0)');
+  assert.equal(page1.getEl('btn-complete-lesson').disabled, true);
+  assert.equal(page1.getEl('quiz-section').style.display, 'block', 'يبقى الاختبار متاحاً عند العودة للدرس بعد مغادرته');
+  assert.equal(page1.getEl('quiz-questions').children.length, 5);
+  assert.equal(page1.g('userProgress.skillCoins'), 10);
+
+  // Refresh حقيقي (تحميل جديد من نفس localStorage) ثم فتح الدرس الأول مجدداً
+  const page2 = loadPage({ local });
+  page2.g('openSpecificLesson(0)');
+  assert.equal(page2.g('userProgress.skillCoins'), 10, 'Refresh لا يعيد منح +10');
+  assert.equal(page2.getEl('btn-complete-lesson').disabled, true);
+  assert.equal(page2.getEl('quiz-section').style.display, 'block', 'يُستعاد نموذج الاختبار تلقائياً بعد Refresh');
+  assert.equal(page2.getEl('quiz-questions').children.length, 5, 'تُستعاد أسئلة الاختبار الخمس');
+  assert.equal(page2.g('quizAnswerMap.length'), 5);
+  assert.equal(countCoinFlies(page2), 0, 'فتح الاختبار بعد Refresh لا يمنح مكافأة جديدة');
+
+  // اجتياز الاختبار بعد Refresh -> +25 ليصبح الرصيد 35
+  const quizPass = installQuizMock(page2, 5);
+  assert.equal(page2.g('submitQuiz()'), true);
+  assert.equal(page2.g('userProgress.skillCoins'), 35);
+  assert.equal(quizPass.getPage8Timers().length, 1);
+
+  // الحالة C: Refresh ثانٍ بعد النجاح -> الرصيد يبقى 35 ولا يُفرض الاختبار مجدداً عند فتح الدرس
+  const page3 = loadPage({ local });
+  page3.g('openSpecificLesson(0)');
+  assert.equal(page3.g('userProgress.skillCoins'), 35, 'Refresh بعد النجاح لا يكرر +10 ولا +25');
+  assert.equal(page3.getEl('btn-complete-lesson').disabled, true);
+  assert.equal(page3.getEl('quiz-section').style.display, 'none', 'الحالة C: لا يُفرض الاختبار مجدداً بعد اجتيازه');
+  assert.equal(page3.g('isQuizActive'), false);
+  assert.equal(countCoinFlies(page3), 0);
+});
+
+test('BUG-01 Test 2: الرسوب في الاختبار لا يمنح +25، والضغط على "مراجعة الدرس" ثم Refresh يبقيان الاختبار متاحاً حتى النجاح', () => {
+  const local = seedStorage({
+    profile: MARKETING_PROFILE,
+    progress: { completedLessons: [], quizPassedLessons: [], skillCoins: 0, lastQuizResult: null, progressSkill: 'marketing' },
+  });
+
+  const page1 = loadPage({ local });
+  page1.g('openSpecificLesson(0)');
+  assert.equal(page1.g('completeCurrentLesson()'), true);
+  assert.equal(page1.g('userProgress.skillCoins'), 10);
+
+  // إرسال إجابات خاطئة كافية للرسوب (1/5)
+  installQuizMock(page1, 1);
+  assert.equal(page1.g('submitQuiz()'), false);
+  assert.equal(page1.g('userProgress.skillCoins'), 10, 'الرسوب لا يمنح +25');
+  assert.match(page1.getEl('quiz-result').innerHTML, /reviewCurrentLesson\(\)/, 'بطاقة الرسوب تتضمن زر مراجعة الدرس');
+  assert.match(page1.getEl('quiz-result').innerHTML, /مراجعة الدرس/);
+
+  // الضغط على "مراجعة الدرس" يعيد تهيئة الدرس مع إبقاء الاختبار متاحاً وقفل الدرس التالي قائماً
+  page1.g('reviewCurrentLesson()');
+  assert.equal(page1.getEl('quiz-result').style.display, 'none');
+  assert.equal(page1.getEl('quiz-section').style.display, 'block', 'الاختبار متاح مجدداً بعد مراجعة الدرس');
+  assert.equal(page1.getEl('quiz-questions').children.length, 5);
+  assert.equal(page1.g('userProgress.skillCoins'), 10);
+
+  // محاولة الانتقال للدرس التالي تبقى مقفلة قبل اجتياز الاختبار
+  page1.g('navLesson(1)');
+  assert.equal(page1.g('currentLessonIndex'), 0, 'يبقى قفل الدرس التالي قائماً');
+
+  // Refresh بعد الرسوب والمراجعة -> يُستعاد الاختبار
+  const page2 = loadPage({ local });
+  page2.g('openSpecificLesson(0)');
+  assert.equal(page2.getEl('quiz-section').style.display, 'block');
+  assert.equal(page2.getEl('quiz-questions').children.length, 5);
+  assert.equal(page2.g('userProgress.skillCoins'), 10);
+
+  // اجتياز الاختبار بعد الاستعادة -> الرصيد 35 دون تكرار
+  installQuizMock(page2, 4);
+  assert.equal(page2.g('submitQuiz()'), true);
+  assert.equal(page2.g('userProgress.skillCoins'), 35);
+});
+
+test('BUG-01 Test 3: استعادة الدرس المعلّق في موضع غير الأول بعد Refresh مع عزل المهارات ومنع فتح الدروس اللاحقة', () => {
+  const local = seedStorage({
+    profile: MARKETING_PROFILE,
+    progress: {
+      completedLessons: [1, 2],
+      quizPassedLessons: [1, 2],
+      skillCoins: 70,
+      lastQuizResult: null,
+      progressSkill: 'marketing',
+      lessonProgressBySkill: {
+        ecommerce: { completedLessons: [1], quizPassedLessons: [1] },
+      },
+    },
+  });
+
+  // إكمال الدرس الثالث (index = 2) دون اجتياز اختباره
+  const page1 = loadPage({ local });
+  page1.g('openSpecificLesson(2)');
+  assert.equal(page1.g('completeCurrentLesson()'), true);
+  assert.equal(page1.g('userProgress.skillCoins'), 80);
+
+  // Refresh حقيقي
+  const page2 = loadPage({ local });
+  assert.equal(page2.g('currentLessonIndex'), 2, 'يُستعاد مؤشر الدرس المعلّق (index 2) بدلاً من افتراض الدرس الأول');
+
+  // فتح الدرس عبر openCurrentLesson أو simulationGateStudy يوجه للدرس المعلّق الثالث ويفتح اختباره
+  page2.g('openCurrentLesson()');
+  assert.equal(page2.g('currentLessonIndex'), 2);
+  assert.equal(page2.getEl('lesson-title').textContent, page2.g('SKILL_DATABASE.marketing.lessons[2].title'));
+  assert.equal(page2.getEl('quiz-section').style.display, 'block');
+  assert.equal(page2.getEl('quiz-questions').children.length, 5);
+
+  // الدرس الرابع (index = 3) مقفل تماماً قبل اجتياز اختبار الدرس الثالث
+  page2.g('openSpecificLesson(3)');
+  assert.equal(page2.g('currentLessonIndex'), 2, 'لا يُسمح بفتح الدرس الرابع قبل اجتياز اختبار الدرس الثالث');
+  page2.g('navLesson(1)');
+  assert.equal(page2.g('currentLessonIndex'), 2);
+
+  // عزل المهارات: التبديل إلى التجارة الإلكترونية لا يرث الدرس المعلّق في التسويق، والعودة للتسويق تستعيده
+  page2.g("userProfile.skill = 'ecommerce'; syncLessonProgressToSkill('ecommerce');");
+  assert.equal(page2.g('currentLessonIndex'), 1, 'التجارة الإلكترونية تقف عند درسها الثاني غير المكتمل');
+  page2.g('openCurrentLesson()');
+  assert.equal(page2.getEl('quiz-section').style.display, 'none', 'الدرس الثاني في التجارة غير مكتمل فلا يفتح اختباره');
+
+  page2.g("userProfile.skill = 'marketing'; syncLessonProgressToSkill('marketing');");
+  assert.equal(page2.g('currentLessonIndex'), 2, 'العودة للتسويق تستعيد الدرس الثالث المعلّق');
+  page2.g('openCurrentLesson()');
+  assert.equal(page2.getEl('quiz-section').style.display, 'block');
+});
+
+test('BUG-01 Test 4: حماية SkillCoins ومنع التكرار وفشل الحفظ وstorage_uncertain وinvalid_balance ومكافأة مسار التسويق +100', () => {
+  // 1) فشل حفظ إكمال الدرس لا يفتح الاختبار حتى بعد إعادة رسم الصفحة
+  const local = seedStorage({
+    profile: MARKETING_PROFILE,
+    progress: { completedLessons: [1, 2, 3, 4, 5, 6, 7], quizPassedLessons: [1, 2, 3, 4, 5, 6, 7], skillCoins: 245, lastQuizResult: null, progressSkill: 'marketing' },
+  });
+  const page = loadPage({ local });
+  page.g('openSpecificLesson(7)'); // الدرس الثامن والأخير
+  const origSet = local.setItem.bind(local);
+  local.setItem = () => { throw new Error('LessonSaveFailed'); };
+  assert.equal(page.g('completeCurrentLesson()'), false);
+  assert.equal(page.getEl('quiz-section').style.display, 'none', 'فشل حفظ الدرس لا يفتح الاختبار');
+  assert.equal(page.g('userProgress.skillCoins'), 245);
+  local.setItem = origSet;
+
+  // 2) نقرات متكررة سريعة على إكمال الدرس الثامن تمنح +10 مرة واحدة فقط ولا تمنح +100 قبل اجتياز الاختبار الثامن
+  assert.equal(page.g('completeCurrentLesson()'), true);
+  assert.equal(page.g('completeCurrentLesson()'), true);
+  assert.equal(page.g('completeCurrentLesson()'), true);
+  assert.equal(page.g('userProgress.skillCoins'), 255, 'مُنحت +10 مرة واحدة فقط ولم تُمنح +100 قبل الاختبار');
+
+  // 3) فشل حفظ نتيجة الاختبار عند النجاح لا يمنح +25 ولا يفتح الحالة C ولا يمنح +100، وبعد Refresh يبقى الاختبار مستعاداً
+  local.setItem = () => { throw new Error('QuizSaveFailed'); };
+  installQuizMock(page, 5);
+  assert.equal(page.g('submitQuiz()'), false);
+  assert.equal(page.g('userProgress.skillCoins'), 255);
+  local.setItem = origSet;
+
+  const pageReloadPending = loadPage({ local });
+  pageReloadPending.g('openCurrentLesson()');
+  assert.equal(pageReloadPending.g('currentLessonIndex'), 7);
+  assert.equal(pageReloadPending.getEl('quiz-section').style.display, 'block', 'يبقى اختبار الدرس الثامن متاحاً بعد Refresh إثر فشل حفظ سابق');
+  assert.equal(pageReloadPending.g('userProgress.skillCoins'), 255);
+
+  // 4) اجتياز الاختبار الثامن يمنح +25 مرة واحدة + مكافأة مسار التسويق +100 مرة واحدة = 380، ولا تتكرر بعد Refresh
+  installQuizMock(pageReloadPending, 5);
+  assert.equal(pageReloadPending.g('submitQuiz()'), true);
+  assert.equal(pageReloadPending.g('userProgress.skillCoins'), 380);
+
+  const pageAfterBonus = loadPage({ local });
+  pageAfterBonus.g('openSpecificLesson(7)');
+  assert.equal(pageAfterBonus.g('userProgress.skillCoins'), 380, 'لا تتكرر +10 ولا +25 ولا +100 بعد Refresh');
+  assert.equal(pageAfterBonus.getEl('quiz-section').style.display, 'none');
+
+  // 5) invalid_balance و storage_uncertain يمنعان فتح الاختبار التلقائي والعمليات غير الآمنة
+  const rawCorrupt = JSON.parse(local.getItem(PROGRESS_KEY));
+  rawCorrupt.quizPassedLessons = [1, 2, 3, 4, 5, 6, 7]; // الدرس 8 مكتمل واختباره غير مجتاز، لكن الرصيد تالف
+  rawCorrupt.skillCoins = 'bad_coins';
+  const localCorrupt = seedStorage({ profile: MARKETING_PROFILE, progress: rawCorrupt });
+  const pageCorrupt = loadPage({ local: localCorrupt });
+  pageCorrupt.g('openSpecificLesson(7)');
+  assert.equal(pageCorrupt.getEl('quiz-section').style.display, 'none', 'invalid_balance يمنع فتح الاختبار غير الآمن');
+  assert.equal(pageCorrupt.g('submitQuiz()'), false);
+});

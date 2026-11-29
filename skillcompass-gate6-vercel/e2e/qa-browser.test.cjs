@@ -1457,6 +1457,208 @@ for (const vp of VIEWPORTS) {
       await context.close();
     }
   });
+
+  test(`[${vp.name}] BUG-01 Test 1 & 2: استعادة اختبار الدرس بعد Refresh أو المغادرة أو الرسوب ثم "مراجعة الدرس" دون تكرار المكافآت`, async () => {
+    const { context, page, report } = await openPage(vp);
+    try {
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'نور', email: 'nour.bug01@example.invalid', skill: 'marketing', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: [],
+          quizPassedLessons: [],
+          skillCoins: 0,
+          lastQuizResult: null,
+          progressSkill: 'marketing',
+        },
+      });
+
+      const answerQuizViaUI = async (correctCount) => {
+        const chosenValues = await page.evaluate((count) => {
+          const skill = SKILL_DATABASE[userProfile.skill];
+          const lesson = skill.lessons[currentLessonIndex];
+          return lesson.quiz.map((q, i) => {
+            const correctIdx = quizAnswerMap[i].indexOf(q.ans);
+            return i < count ? correctIdx : ((correctIdx + 1) % q.options.length);
+          });
+        }, correctCount);
+        for (let qi = 0; qi < chosenValues.length; qi++) {
+          await page.locator(`#quiz-questions label.quiz-option:has(input[name="q${qi}"][value="${chosenValues[qi]}"])`).click();
+        }
+        await page.click('#quiz-form button.btn-primary');
+      };
+
+      // فتح الدرس الأول من لوحة التحكم بالنقر الحقيقي (الحالة A)
+      await page.click('#header-dashboard-btn');
+      await page.waitForSelector('#page5.active', { state: 'visible' });
+      await page.locator('#dash-lessons-list .lesson-card').first().click();
+      await page.waitForSelector('#page6.active', { state: 'visible' });
+      assert.equal(await page.locator('#quiz-section').isVisible(), false);
+      assert.equal(await page.locator('#btn-complete-lesson').isDisabled(), false);
+
+      // إكمال الدرس الأول -> +10 مرة واحدة وفتح الاختبار (الحالة B)
+      await page.click('#btn-complete-lesson');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '10');
+      assert.equal(await page.locator('#btn-complete-lesson').isDisabled(), true);
+      assert.equal(await page.locator('#quiz-section').isVisible(), true);
+
+      // مغادرة الدرس إلى لوحة التحكم ثم العودة إليه قبل حل الاختبار
+      await page.locator('#page6 button', { hasText: '← لوحة التحكم' }).click();
+      await page.waitForSelector('#page5.active', { state: 'visible' });
+      await page.locator('#dash-lessons-list .lesson-card').first().click();
+      await page.waitForSelector('#page6.active', { state: 'visible' });
+      assert.equal(await page.locator('#quiz-section').isVisible(), true, 'الاختبار متاح عند العودة للدرس بعد مغادرته');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '10');
+
+      // Refresh حقيقي للمتصفح ثم فتح الدرس الأول مجدداً -> الاختبار وأسئلته مستعادة والرصيد لا يزال 10
+      await page.reload({ waitUntil: 'load' });
+      await page.click('#header-dashboard-btn');
+      await page.waitForSelector('#page5.active', { state: 'visible' });
+      await page.locator('#dash-lessons-list .lesson-card').first().click();
+      await page.waitForSelector('#page6.active', { state: 'visible' });
+      assert.equal(await page.locator('#quiz-section').isVisible(), true, 'استعادة الاختبار تلقائياً بعد Refresh');
+      assert.equal(await page.locator('#quiz-questions > div').count(), 5, 'ظهور أسئلة الاختبار الخمس بعد Refresh');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '10', 'Refresh لا يكرر مكافأة الدرس');
+      assert.equal(await page.locator('.coin-fly').count(), 0);
+
+      // Test 2: إرسال إجابات خاطئة للرسوب (1/5) -> لا مكافأة -> الضغط على "مراجعة الدرس" -> الاختبار متاح مجدداً -> Refresh -> لا يزال متاحاً
+      await answerQuizViaUI(1);
+      assert.equal(await page.locator('#quiz-result').isVisible(), true);
+      assert.equal(await page.locator('#header-coin-value').innerText(), '10', 'الرسوب لا يمنح +25');
+      await page.locator('#quiz-result button', { hasText: 'مراجعة الدرس' }).click();
+      assert.equal(await page.locator('#quiz-result').isVisible(), false);
+      assert.equal(await page.locator('#quiz-section').isVisible(), true, 'الاختبار متاح مجدداً بعد مراجعة الدرس');
+      assert.equal(await page.locator('#quiz-questions label.quiz-option.wrong').count(), 0, 'نموذج اختبار نظيف للمحاولة الجديدة');
+
+      await page.reload({ waitUntil: 'load' });
+      await page.click('#header-dashboard-btn');
+      await page.waitForSelector('#page5.active', { state: 'visible' });
+      await page.locator('#dash-lessons-list .lesson-card').first().click();
+      await page.waitForSelector('#page6.active', { state: 'visible' });
+      assert.equal(await page.locator('#quiz-section').isVisible(), true, 'استعادة الاختبار بعد Refresh تالٍ للمراجعة');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '10');
+
+      // اجتياز الاختبار (5/5) -> الرصيد يصبح 35
+      await answerQuizViaUI(5);
+      await page.waitForSelector('#page8.active', { state: 'visible', timeout: 6000 });
+      assert.equal(await page.locator('#header-coin-value').innerText(), '35');
+
+      // الحالة C: Refresh بعد النجاح -> الرصيد يبقى 35 ولا يُفرض الاختبار مرة أخرى عند فتح الدرس
+      await page.reload({ waitUntil: 'load' });
+      await page.click('#header-dashboard-btn');
+      await page.waitForSelector('#page5.active', { state: 'visible' });
+      await page.locator('#dash-lessons-list .lesson-card').first().click();
+      await page.waitForSelector('#page6.active', { state: 'visible' });
+      assert.equal(await page.locator('#header-coin-value').innerText(), '35');
+      assert.equal(await page.locator('#btn-complete-lesson').isDisabled(), true);
+      assert.equal(await page.locator('#quiz-section').isVisible(), false, 'لا يُفرض الاختبار مجدداً بعد اجتيازه');
+      assert.equal(await page.locator('.coin-fly').count(), 0);
+      assert.equal(await noOverflow(page), true);
+      expectClean(report);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`[${vp.name}] BUG-01 Test 3 & 4: استعادة درس معلّق في موضع غير الأول ومنع فتح الدروس اللاحقة وحماية SkillCoins عند النقر السريع وفشل الحفظ`, async () => {
+    const { context, page, report } = await openPage(vp);
+    try {
+      await seedAndReload(page, {
+        skillcompass_profile: { name: 'آدم', email: 'adam.bug01@example.invalid', skill: 'marketing', level: 'beginner' },
+        skillcompass_progress: {
+          completedLessons: [1, 2],
+          quizPassedLessons: [1, 2],
+          skillCoins: 70,
+          lastQuizResult: null,
+          progressSkill: 'marketing',
+          lessonProgressBySkill: {
+            ecommerce: { completedLessons: [1], quizPassedLessons: [1] },
+          },
+        },
+      });
+
+      // فتح الدرس الثالث (index = 2) والنقر السريع المتكرر على إكمال الدرس -> +10 مرة واحدة فقط (70 -> 80)
+      await page.click('#header-dashboard-btn');
+      await page.waitForSelector('#page5.active', { state: 'visible' });
+      await page.locator('#dash-lessons-list .lesson-card').nth(2).click();
+      await page.waitForSelector('#page6.active', { state: 'visible' });
+      await page.evaluate(() => {
+        const btn = document.getElementById('btn-complete-lesson');
+        for (let i = 0; i < 5; i++) btn.click();
+      });
+      assert.equal(await page.locator('#header-coin-value').innerText(), '80', 'النقر السريع يمنح +10 مرة واحدة فقط');
+      assert.equal(await page.locator('#quiz-section').isVisible(), true);
+
+      // Refresh حقيقي قبل اجتياز اختبار الدرس الثالث -> يُستعاد currentLessonIndex = 2 والاختبار مفتوح والدروس اللاحقة مقفلة
+      await page.reload({ waitUntil: 'load' });
+      assert.equal(await page.evaluate(() => currentLessonIndex), 2, 'استعادة مؤشر الدرس الثالث المعلّق بعد Refresh');
+
+      await page.click('#header-dashboard-btn');
+      await page.waitForSelector('#page5.active', { state: 'visible' });
+      assert.equal(
+        await page.evaluate(() => document.querySelectorAll('#dash-lessons-list .lesson-card')[3].classList.contains('locked')),
+        true,
+        'الدرس الرابع يبقى مقفلاً قبل اجتياز اختبار الدرس الثالث'
+      );
+      await page.locator('#dash-lessons-list .lesson-card').nth(3).click();
+      assert.equal(await page.locator('#page5.active').isVisible(), true, 'رفض فتح الدرس الرابع المقفل');
+
+      // العودة للدرس الثالث المعلّق عبر بوابة الدراسة (simulationGateStudy) أو البطاقة -> يفتح الدرس الثالث واختباره مباشرة
+      await page.click('[data-simulation-gate="page10"] .sim-gate-link');
+      await page.waitForSelector('#page6.active', { state: 'visible' });
+      assert.equal(await page.evaluate(() => currentLessonIndex), 2);
+      assert.equal(await page.locator('#quiz-section').isVisible(), true);
+      assert.equal(await page.locator('#header-coin-value').innerText(), '80');
+
+      // Test 4: فشل حفظ نتيجة الاختبار يمنع منح +25 ويمنع فتح الدرس الرابع، وبعد الإصلاح ينجح المنح مرة واحدة (80 -> 105)
+      const selectAllCorrect = async () => {
+        const vals = await page.evaluate(() => {
+          const lesson = SKILL_DATABASE[userProfile.skill].lessons[currentLessonIndex];
+          return lesson.quiz.map((q, i) => quizAnswerMap[i].indexOf(q.ans));
+        });
+        for (let qi = 0; qi < vals.length; qi++) {
+          await page.locator(`#quiz-questions label.quiz-option:has(input[name="q${qi}"][value="${vals[qi]}"])`).click();
+        }
+      };
+      await selectAllCorrect();
+      await page.evaluate(() => {
+        window.__origSetBug01 = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'skillcompass_progress') throw new Error('SimulatedQuizWriteFail');
+          return window.__origSetBug01.call(this, k, v);
+        };
+      });
+      await page.click('#quiz-form button.btn-primary');
+      assert.equal(await page.locator('#header-coin-value').innerText(), '80', 'لا يُمنح +25 عند فشل الحفظ');
+      assert.equal(report.consoleIssues.some((m) => m.includes('[SkillCoins]') && m.includes('write_failed')), true);
+      report.consoleIssues.length = 0;
+
+      // الدرس الرابع لا يزال مقفلاً بعد فشل الحفظ
+      await page.locator('#page6 button', { hasText: 'الدرس التالي →' }).click();
+      assert.equal(await page.evaluate(() => currentLessonIndex), 2);
+
+      // استعادة التخزين والضغط على إعادة فتح الدرس عبر reviewCurrentLesson ثم النجاح -> 105، وإعادة الاختبار already_claimed تبقيه 105
+      await page.evaluate(() => { Storage.prototype.setItem = window.__origSetBug01; });
+      await page.evaluate(() => reviewCurrentLesson());
+      assert.equal(await page.locator('#quiz-section').isVisible(), true);
+      await selectAllCorrect();
+      await page.click('#quiz-form button.btn-primary');
+      await page.waitForSelector('#page8.active', { state: 'visible', timeout: 6000 });
+      assert.equal(await page.locator('#header-coin-value').innerText(), '105');
+
+      // حالة already_claimed عند الضغط على إعادة الاختبار في page8
+      await page.click('#page8 button[onclick="retakeQuiz()"]');
+      await page.waitForSelector('#page6.active', { state: 'visible' });
+      await page.waitForSelector('#quiz-section', { state: 'visible', timeout: 5000 });
+      await selectAllCorrect();
+      await page.click('#quiz-form button.btn-primary');
+      await page.waitForSelector('#page8.active', { state: 'visible', timeout: 6000 });
+      assert.equal(await page.locator('#header-coin-value').innerText(), '105', 'already_claimed لا يكرر +25');
+      assert.equal(await noOverflow(page), true);
+      expectClean(report);
+    } finally {
+      await context.close();
+    }
+  });
 }
 
 test('خادم الاختبار يرفض أي مسار يتجاوز مجلد المشروع (404) حتى لو كان الملف موجوداً', async () => {

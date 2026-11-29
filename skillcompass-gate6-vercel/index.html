@@ -1594,7 +1594,7 @@ function simulationGateStudy(pageId) {
     openPlacementTest(g.gate.skill);
     return;
   }
-  currentLessonIndex = 0;
+  currentLessonIndex = getResumeLessonIndex(userProfile.skill);
   navigateTo('page6');
 }
 
@@ -4911,6 +4911,9 @@ function syncLessonProgressToSkill(newSkill) {
     userProgress.progressSkill = newSkill;
   }
   userProgress.lessonProgressBySkill = bySkill;
+  if (typeof lessonEngineReady !== 'undefined' && lessonEngineReady) {
+    currentLessonIndex = getResumeLessonIndex(newSkill);
+  }
   return JSON.stringify(userProgress) !== before;
 }
 
@@ -5304,8 +5307,61 @@ function updateDashboardUI() {
   updateSimulationGatesUI();
 }
 
+function getResumeLessonIndex(skillId) {
+  if (!isValidProgressSkill(skillId) || !lessonEngineReady) return 0;
+  const skill = SKILL_DATABASE[skillId];
+  if (!skill || !Array.isArray(skill.lessons) || skill.lessons.length === 0) return 0;
+
+  let completedList = [];
+  let passedList = [];
+  if (userProgress && userProgress.progressSkill === skillId) {
+    completedList = toLessonIdList(userProgress.completedLessons);
+    passedList = toLessonIdList(userProgress.quizPassedLessons);
+  } else if (
+    userProgress &&
+    isPlainObject(userProgress.lessonProgressBySkill) &&
+    isPlainObject(userProgress.lessonProgressBySkill[skillId])
+  ) {
+    completedList = toLessonIdList(userProgress.lessonProgressBySkill[skillId].completedLessons);
+    passedList = toLessonIdList(userProgress.lessonProgressBySkill[skillId].quizPassedLessons);
+  }
+
+  const completedSet = new Set(completedList);
+  const passedSet = new Set(passedList);
+
+  const pendingIdx = skill.lessons.findIndex((lesson, idx) => {
+    const prevPassed = idx === 0 || passedSet.has(skill.lessons[idx - 1].id);
+    return prevPassed && completedSet.has(lesson.id) && !passedSet.has(lesson.id);
+  });
+  if (pendingIdx >= 0) return pendingIdx;
+
+  const nextUnpassedIdx = skill.lessons.findIndex((lesson) => !passedSet.has(lesson.id));
+  return nextUnpassedIdx >= 0 ? nextUnpassedIdx : 0;
+}
+
+function getLessonCompletionState(skillId, lesson) {
+  if (!lesson || !isValidProgressSkill(skillId)) {
+    return { completed: false, passed: false, state: 'incomplete' };
+  }
+  const integrityOk = getCoinsIntegrity().ok;
+  const inMemCompleted = (userProgress.completedLessons || []).includes(lesson.id);
+  const inMemPassed = (userProgress.quizPassedLessons || []).includes(lesson.id);
+  const persistedCompleted = integrityOk && isProgressItemPersisted('completedLessons', lesson.id, skillId);
+  const persistedPassed = integrityOk && isProgressItemPersisted('quizPassedLessons', lesson.id, skillId);
+
+  const completed = integrityOk ? (inMemCompleted && persistedCompleted) : false;
+  const passed = integrityOk ? (inMemPassed && persistedPassed) : false;
+
+  if (!completed) return { completed: false, passed: false, state: 'incomplete' };
+  if (!passed) return { completed: true, passed: false, state: 'quiz_pending' };
+  return { completed: true, passed: true, state: 'quiz_passed' };
+}
+
+var lessonEngineReady = true;
+currentLessonIndex = getResumeLessonIndex(userProfile.skill);
+
 function openCurrentLesson() {
-  currentLessonIndex = 0;
+  currentLessonIndex = getResumeLessonIndex(userProfile.skill);
   navigateTo('page6');
 }
 
@@ -5350,12 +5406,18 @@ function renderLessonPage() {
   document.getElementById('quiz-result').style.display = 'none';
   document.getElementById('ai-response').classList.remove('show');
   isQuizActive = false;
+  unlockAiTeacher();
 
+  const lessonState = getLessonCompletionState(userProfile.skill, lesson);
   const btn = document.getElementById('btn-complete-lesson');
-  const completed = (userProgress.completedLessons || []).includes(lesson.id);
+  const completed = lessonState.completed;
   btn.textContent = completed ? 'تم الإكمال ✅' : 'إكمال الدرس (+10 🪙)';
   btn.disabled = completed;
   btn.style.opacity = completed ? '0.6' : '1';
+
+  if (lessonState.state === 'quiz_pending') {
+    renderQuizForm();
+  }
 }
 
 function checkExampleAnswer(understood) {
@@ -5517,7 +5579,7 @@ function completeCurrentLesson() {
   if (rewardRes.ok && rewardRes.status === 'granted') {
     awardMarketingPathBonusIfEligible();
     renderLessonPage();
-    renderQuizForm();
+    if (document.getElementById('quiz-section').style.display !== 'block') renderQuizForm();
     return true;
   }
 
@@ -5541,7 +5603,7 @@ function completeCurrentLesson() {
     }
     awardMarketingPathBonusIfEligible();
     renderLessonPage();
-    renderQuizForm();
+    if (document.getElementById('quiz-section').style.display !== 'block') renderQuizForm();
     return true;
   }
 
@@ -5654,7 +5716,7 @@ function renderQuizForm() {
   if (!lesson || !lesson.quiz) return;
 
   const container = document.getElementById('quiz-questions');
-  container.innerHTML = '';
+  container.textContent = '';
   quizAnswerMap = [];
   lesson.quiz.forEach((q, i) => {
     // Shuffle option order per question so the correct answer isn't always in the same spot
@@ -5719,6 +5781,9 @@ function submitQuiz() {
         <h3>لم تجتز الاختبار</h3>
         <p>نتيجتك: ${score}/5 (${score*20}%)</p>
         <p>تحتاج 4/5 للنجاح. حاول مرة أخرى!</p>
+        <div class="mt-2">
+          <button class="btn-secondary" type="button" onclick="reviewCurrentLesson()">مراجعة الدرس</button>
+        </div>
       </div>
     `;
     return false;
