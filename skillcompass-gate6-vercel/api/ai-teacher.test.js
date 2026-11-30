@@ -85,29 +85,29 @@ function defaultTutorMode(){ delete process.env.AI_TEACHER_DISABLE_REASONING; }
 test('missing finish_reason with completion_tokens exactly equal to max_tokens is rejected as truncated', async () => {
   defaultTutorMode();
   await withLog(async (logged) => {
-    global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:8192});};
+    global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:1024});};
     const r=await run(direct); assert.equal(r.statusCode,502); assert.equal(r.body.error,'incomplete_generation'); assert.equal(r.body.answer,undefined);
     const line=logged.find(l=>l.includes('incomplete_generation')); assert.ok(line,'rejection must be logged');
-    assert.ok(line.includes('"completion_tokens":8192') && line.includes('"max_tokens":8192'));
+    assert.ok(line.includes('"completion_tokens":1024') && line.includes('"max_tokens":1024'));
   });
 });
 test('missing finish_reason with completion_tokens one below max_tokens is accepted and logged', async () => {
   defaultTutorMode();
   await withLog(async (logged) => {
-    global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:8191});};
+    global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:1023});};
     const r=await run(direct); assert.equal(r.statusCode,200); assert.equal(r.body.answer,'إجابة تعليمية تجريبية');
     const line=logged.find(l=>l.includes('finish_reason_missing')); assert.ok(line,'missing finish_reason must be logged');
-    assert.ok(line.includes('"usage_available":true') && line.includes('"completion_tokens":8191'));
+    assert.ok(line.includes('"usage_available":true') && line.includes('"completion_tokens":1023'));
   });
 });
 test('missing finish_reason with completion_tokens above max_tokens is rejected', async () => {
   defaultTutorMode();
-  global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:8193});};
+  global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:1025});};
   const r=await run(direct); assert.equal(r.body.error,'incomplete_generation'); assert.equal(r.body.answer,undefined);
 });
 test('null finish_reason with completion_tokens equal to max_tokens is rejected', async () => {
   defaultTutorMode();
-  global.fetch=async (_u,opts)=>{calls.push(opts); return reply({choices:[{finish_reason:null,message:{content:'إجابة تعليمية تجريبية'}}],usage:{completion_tokens:8192}});};
+  global.fetch=async (_u,opts)=>{calls.push(opts); return reply({choices:[{finish_reason:null,message:{content:'إجابة تعليمية تجريبية'}}],usage:{completion_tokens:1024}});};
   const r=await run(direct); assert.equal(r.body.error,'incomplete_generation'); assert.equal(r.body.answer,undefined);
 });
 test('missing finish_reason without usage is accepted but logged as usage unavailable', async () => {
@@ -240,11 +240,11 @@ test('empty provider answer returns the safe fallback instead of throwing', asyn
   const r=await run(direct); assert.equal(r.statusCode,200); assert.equal(r.body.allowed,true); assert.equal(r.body.fallback,true);
   assert.equal(r.body.debug_id,undefined); assert.match(r.body.answer,/مشغول/);
 });
-test('tutor system prompt carries the pedagogy rules without changing generation limits', async () => {
+test('tutor system prompt keeps pedagogy rules with bounded Qwen generation settings', async () => {
   delete process.env.AI_TEACHER_DISABLE_REASONING; await run(direct); const body=JSON.parse(calls[0].body); const sys=body.messages[0].content;
   assert.match(sys,/التكلفة × \(1 \+ الزيادة\)/); assert.match(sys,/التكلفة ÷ \(1 − الهامش\)/);
   assert.match(sys,/الدينار الجزائري/); assert.match(sys,/لا تقدّم نسب رسوم بوابات الدفع/);
-  assert.equal(body.max_tokens,8192); assert.deepEqual(body.reasoning,{effort:'low'});
+  assert.equal(body.max_tokens,1024); assert.deepEqual(body.reasoning,{enabled:false});
 });
 
 // ── تشخيص أخطاء المزوّد: حقول موثقة فقط، قراءة Stream محدودة، بلا تسريب ──
