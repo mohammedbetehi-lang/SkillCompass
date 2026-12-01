@@ -27,18 +27,18 @@ test.beforeEach(() => {
   calls.length=0; global.setTimeout=realSetTimeout; Date.now=realNow; process.env.VERCEL_ENV='preview';
   global.fetch=async (_url,opts) => {calls.push(opts); return reply(completion());};
 });
-test('Preview opt-in applies only to Qwen 3.7 tutor request', async () => {
+test('Qwen 3.7 tutor request disables reasoning in Preview', async () => {
   process.env.AI_TEACHER_DISABLE_REASONING='true'; const r=await run(direct); assert.equal(r.body.allowed,true); assert.equal(calls.length,1);
   const body=JSON.parse(calls[0].body); assert.deepEqual(body.reasoning,{enabled:false}); assert.equal(body.max_tokens,1024); assert.ok(calls[0].signal);
 });
-test('classifier request is unaffected by tutor flag but shares the request budget signal', async () => {
+test('Qwen 3.7 classifier disables reasoning and shares the request budget signal', async () => {
   process.env.AI_TEACHER_DISABLE_REASONING='true'; global.fetch=async (_url,opts)=>{ calls.push(opts); return reply({choices:[{message:{content:JSON.stringify({in_scope:false,reason:'out'})}}]}); };
   const r=await run('ما عاصمة اليابان؟'); assert.equal(r.body.allowed,false); assert.equal(calls.length,1);
-  const body=JSON.parse(calls[0].body); assert.equal(body.reasoning,undefined); assert.equal(body.max_tokens,80); assert.ok(calls[0].signal,'classifier must be bound to the request budget');
+  const body=JSON.parse(calls[0].body); assert.deepEqual(body.reasoning,{enabled:false}); assert.equal(body.max_tokens,80); assert.ok(calls[0].signal,'classifier must be bound to the request budget');
 });
-for (const flag of [undefined,'not-valid']) test(`missing/invalid flag ${flag} preserves prior tutor options`, async () => {
+for (const flag of [undefined,'not-valid','true']) test(`Qwen reasoning remains disabled when flag is ${flag}`, async () => {
   if(flag===undefined) delete process.env.AI_TEACHER_DISABLE_REASONING; else process.env.AI_TEACHER_DISABLE_REASONING=flag;
-  await run(direct); const body=JSON.parse(calls[0].body); assert.deepEqual(body.reasoning,{effort:'low'}); assert.equal(body.max_tokens,8192);
+  await run(direct); const body=JSON.parse(calls[0].body); assert.deepEqual(body.reasoning,{enabled:false}); assert.equal(body.max_tokens,1024);
 });
 test('aborted tutor is a timeout regardless of exception name', async () => {
   process.env.AI_TEACHER_DISABLE_REASONING='true'; global.setTimeout=(fn,ms,...args)=>realSetTimeout(fn,1,...args);
@@ -85,29 +85,29 @@ function defaultTutorMode(){ delete process.env.AI_TEACHER_DISABLE_REASONING; }
 test('missing finish_reason with completion_tokens exactly equal to max_tokens is rejected as truncated', async () => {
   defaultTutorMode();
   await withLog(async (logged) => {
-    global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:8192});};
+    global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:1024});};
     const r=await run(direct); assert.equal(r.statusCode,502); assert.equal(r.body.error,'incomplete_generation'); assert.equal(r.body.answer,undefined);
     const line=logged.find(l=>l.includes('incomplete_generation')); assert.ok(line,'rejection must be logged');
-    assert.ok(line.includes('"completion_tokens":8192') && line.includes('"max_tokens":8192'));
+    assert.ok(line.includes('"completion_tokens":1024') && line.includes('"max_tokens":1024'));
   });
 });
 test('missing finish_reason with completion_tokens one below max_tokens is accepted and logged', async () => {
   defaultTutorMode();
   await withLog(async (logged) => {
-    global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:8191});};
+    global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:1023});};
     const r=await run(direct); assert.equal(r.statusCode,200); assert.equal(r.body.answer,'إجابة تعليمية تجريبية');
     const line=logged.find(l=>l.includes('finish_reason_missing')); assert.ok(line,'missing finish_reason must be logged');
-    assert.ok(line.includes('"usage_available":true') && line.includes('"completion_tokens":8191'));
+    assert.ok(line.includes('"usage_available":true') && line.includes('"completion_tokens":1023'));
   });
 });
 test('missing finish_reason with completion_tokens above max_tokens is rejected', async () => {
   defaultTutorMode();
-  global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:8193});};
+  global.fetch=async (_u,opts)=>{calls.push(opts); return noFinish({completion_tokens:1025});};
   const r=await run(direct); assert.equal(r.body.error,'incomplete_generation'); assert.equal(r.body.answer,undefined);
 });
 test('null finish_reason with completion_tokens equal to max_tokens is rejected', async () => {
   defaultTutorMode();
-  global.fetch=async (_u,opts)=>{calls.push(opts); return reply({choices:[{finish_reason:null,message:{content:'إجابة تعليمية تجريبية'}}],usage:{completion_tokens:8192}});};
+  global.fetch=async (_u,opts)=>{calls.push(opts); return reply({choices:[{finish_reason:null,message:{content:'إجابة تعليمية تجريبية'}}],usage:{completion_tokens:1024}});};
   const r=await run(direct); assert.equal(r.body.error,'incomplete_generation'); assert.equal(r.body.answer,undefined);
 });
 test('missing finish_reason without usage is accepted but logged as usage unavailable', async () => {
@@ -203,10 +203,10 @@ test('network failures without an aborted signal remain server errors', async ()
   global.fetch=async ()=>{throw new Error('offline simulated network failure');};
   const r=await run(direct); assert.equal(r.statusCode,500); assert.equal(r.body.error,'server_error');
 });
-test('Production never disables reasoning even with the opt-in flag', async () => {
-  process.env.VERCEL_ENV='production'; process.env.AI_TEACHER_DISABLE_REASONING='true';
+test('Production disables Qwen 3.7 reasoning by default', async () => {
+  process.env.VERCEL_ENV='production'; delete process.env.AI_TEACHER_DISABLE_REASONING;
   const r=await run(direct); const body=JSON.parse(calls[0].body);
-  assert.equal(r.body.allowed,true); assert.deepEqual(body.reasoning,{effort:'low'}); assert.equal(body.max_tokens,8192);
+  assert.equal(r.body.allowed,true); assert.deepEqual(body.reasoning,{enabled:false}); assert.equal(body.max_tokens,1024);
 });
 test('HTTP 200 provider error without choices is classified safely', async () => {
   const realError=console.error, logged=[]; console.error=(...args)=>logged.push(args.join(' '));
@@ -240,11 +240,11 @@ test('empty provider answer returns the safe fallback instead of throwing', asyn
   const r=await run(direct); assert.equal(r.statusCode,200); assert.equal(r.body.allowed,true); assert.equal(r.body.fallback,true);
   assert.equal(r.body.debug_id,undefined); assert.match(r.body.answer,/مشغول/);
 });
-test('tutor system prompt carries the pedagogy rules without changing generation limits', async () => {
+test('tutor system prompt keeps pedagogy rules with bounded Qwen generation settings', async () => {
   delete process.env.AI_TEACHER_DISABLE_REASONING; await run(direct); const body=JSON.parse(calls[0].body); const sys=body.messages[0].content;
   assert.match(sys,/التكلفة × \(1 \+ الزيادة\)/); assert.match(sys,/التكلفة ÷ \(1 − الهامش\)/);
   assert.match(sys,/الدينار الجزائري/); assert.match(sys,/لا تقدّم نسب رسوم بوابات الدفع/);
-  assert.equal(body.max_tokens,8192); assert.deepEqual(body.reasoning,{effort:'low'});
+  assert.equal(body.max_tokens,1024); assert.deepEqual(body.reasoning,{enabled:false});
 });
 
 // ── تشخيص أخطاء المزوّد: حقول موثقة فقط، قراءة Stream محدودة، بلا تسريب ──
@@ -596,4 +596,26 @@ test('HTTP status is used only when no metadata signal exists', async () => {
     global.fetch=async (_u,opts)=>{calls.push(opts); return {ok:false,status:503,body:errBody({error:{code:503}})};};
     await run(direct); assert.equal(parsedLog(logged).category,'provider_capacity');
   });
+});
+
+
+test('classifier malformed JSON returns ai_unavailable instead of a false out-of-scope decision', async () => {
+  global.fetch=async (_url,opts)=>{calls.push(opts); return reply({choices:[{message:{content:'not-json'}}]});};
+  const r=await run('اشرح الفكرة من فضلك');
+  assert.equal(calls.length,1);
+  assert.equal(JSON.parse(calls[0].body).max_tokens,80);
+  assert.equal(r.statusCode,502);
+  assert.equal(r.body.error,'ai_unavailable');
+  assert.equal(r.body.allowed,undefined);
+  assert.equal(r.body.message,undefined);
+});
+
+test('classifier HTTP failure returns ai_unavailable instead of a false out-of-scope decision', async () => {
+  global.fetch=async (_url,opts)=>{calls.push(opts); return {ok:false,status:401,body:null};};
+  const r=await run('اشرح الفكرة من فضلك');
+  assert.equal(calls.length,1);
+  assert.equal(r.statusCode,502);
+  assert.equal(r.body.error,'ai_unavailable');
+  assert.equal(r.body.allowed,undefined);
+  assert.equal(r.body.message,undefined);
 });

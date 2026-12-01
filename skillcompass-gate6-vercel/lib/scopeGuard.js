@@ -300,6 +300,7 @@ ${String(lessonContent || '').slice(0, 2200)}
 - إذا كان وضع تحليل المحاكاة = نعم: اقبل تحليل قرار أو نتيجة في المحاكاة ضمن التخصص الحالي.
 - السؤال العام أو الخارج عن النطاق = false.`;
 
+  const qwen37 = /^qwen\/qwen3\.7-plus(?:-20260602)?(?::free)?$/.test(String(model || ''));
   const { resp } = await callOpenRouter({
     apiKey,
     model,
@@ -309,22 +310,28 @@ ${String(lessonContent || '').slice(0, 2200)}
     ],
     maxTokens: 80,
     temperature: 0,
+    reasoning: qwen37 ? { enabled: false } : undefined,
     signal,
   });
 
-  if (!resp.ok) return { in_scope: false, reason: 'classifier_unavailable' };
-  const data = await resp.json();
+  if (!resp.ok) return { error: 'classifier_unavailable', reason: 'classifier_http_error' };
+  let data;
+  try {
+    data = await resp.json();
+  } catch (e) {
+    return { error: 'classifier_unavailable', reason: 'classifier_invalid_json' };
+  }
   const raw = data?.choices?.[0]?.message?.content || '';
 
   try {
     const cleaned = raw.replace(/```json|```/g, '').trim();
     const parsed = JSON.parse(cleaned);
     if (typeof parsed.in_scope !== 'boolean') {
-      return { in_scope: false, reason: 'classifier_malformed_output' };
+      return { error: 'classifier_unavailable', reason: 'classifier_malformed_output' };
     }
     return parsed;
   } catch (e) {
-    return { in_scope: false, reason: 'classifier_parse_error' };
+    return { error: 'classifier_unavailable', reason: 'classifier_parse_error' };
   }
 }
 
@@ -386,8 +393,18 @@ async function checkScope({
       skillSimulationKeywords: simulationMode ? simKeywords : [],
       signal,
     });
+    if (!verdict || typeof verdict.in_scope !== 'boolean') {
+      return {
+        allowed: false,
+        error: 'classifier_unavailable',
+        skillName: lesson.skillName,
+        lessonTitle: lesson.lessonTitle,
+        stage: 'classifier',
+        reason: verdict?.reason || 'classifier_invalid_verdict',
+      };
+    }
     return {
-      allowed: !!verdict.in_scope,
+      allowed: verdict.in_scope,
       skillName: lesson.skillName,
       lessonTitle: lesson.lessonTitle,
       stage: 'classifier',
@@ -398,6 +415,7 @@ async function checkScope({
   } catch (err) {
     return {
       allowed: false,
+      error: 'classifier_unavailable',
       skillName: lesson.skillName,
       lessonTitle: lesson.lessonTitle,
       stage: 'classifier',

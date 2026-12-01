@@ -173,3 +173,52 @@ test('checkScope rejects inherited identifiers without invoking classifier', asy
   }
   assert.equal(calls, 0);
 });
+
+
+test('classifier malformed verdict is reported as unavailable, not a valid scope rejection', async () => {
+  const result = await checkScope({
+    skillId: 'marketing',
+    lessonId: 1,
+    question: 'اشرح الفكرة من فضلك',
+    apiKey: 'offline-test-key',
+    classifierModel: 'offline-mock',
+    classifier: async () => ({ reason: 'classifier_parse_error' }),
+  });
+
+  assert.equal(result.allowed, false);
+  assert.equal(result.error, 'classifier_unavailable');
+  assert.equal(result.reason, 'classifier_parse_error');
+  assert.equal(result.stage, 'classifier');
+});
+
+test('classifier exception is reported as unavailable, not a valid scope rejection', async () => {
+  const result = await checkScope({
+    skillId: 'marketing',
+    lessonId: 1,
+    question: 'اشرح الفكرة من فضلك',
+    apiKey: 'offline-test-key',
+    classifierModel: 'offline-mock',
+    classifier: async () => { throw new Error('simulated provider failure'); },
+  });
+
+  assert.equal(result.allowed, false);
+  assert.equal(result.error, 'classifier_unavailable');
+  assert.equal(result.reason, 'classifier_error_fail_closed');
+  assert.equal(result.stage, 'classifier');
+});
+
+test('valid classifier false verdict remains a normal out-of-scope rejection', async () => {
+  const result = await checkScope({
+    skillId: 'marketing',
+    lessonId: 1,
+    question: 'اشرح الفكرة من فضلك',
+    apiKey: 'offline-test-key',
+    classifierModel: 'offline-mock',
+    classifier: async () => ({ in_scope: false, reason: 'valid_off_topic_decision' }),
+  });
+
+  assert.equal(result.allowed, false);
+  assert.equal(result.error, undefined);
+  assert.equal(result.reason, 'valid_off_topic_decision');
+  assert.equal(result.stage, 'classifier');
+});

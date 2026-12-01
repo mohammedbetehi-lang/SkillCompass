@@ -625,14 +625,22 @@ async function handleTutorRequest(req, res, { budget, requestStartedAt }) {
       res.status(504).json({ error: 'ai_timeout' });
       return;
     }
-    // خطأ في checkScope — fail closed، نُسجّل للخادم ونُرسل رسالة عامة للعميل
-    console.error('[ai-teacher] scopeGuard error', JSON.stringify({ event: 'scope_guard_error' }));
-    res.status(200).json({ allowed: false, message: outOfScopeMessage(lesson.skillName, lesson.lessonTitle) });
+    // تعذر إكمال فحص النطاق؛ لا نحوّل العطل التقني إلى رفض كاذب للسؤال.
+    console.error('[ai-teacher] scopeGuard unavailable', JSON.stringify({ event: 'scope_guard_unavailable' }));
+    res.status(502).json({ error: 'ai_unavailable' });
     return;
   }
   // إن انتهت الميزانية أثناء المصنّف فالحكم المُرجَع غير موثوق (قد يكون fail-closed بسبب الإلغاء): لا يُعامَل كقرار نطاق.
   if (budget.signal.aborted) {
     res.status(504).json({ error: 'ai_timeout' });
+    return;
+  }
+  if (scope.error === 'classifier_unavailable') {
+    console.error('[ai-teacher] Scope classifier unavailable', JSON.stringify({
+      event: 'classifier_unavailable',
+      reason: safeToken(scope.reason, 48) || 'unknown',
+    }));
+    res.status(502).json({ error: 'ai_unavailable' });
     return;
   }
   if (!scope.allowed) {
@@ -675,8 +683,10 @@ async function handleTutorRequest(req, res, { budget, requestStartedAt }) {
     res.status(504).json({ error: 'ai_timeout' });
     return;
   }
-  const qwen37 = /^qwen\/qwen3\.7-plus(?:-20260602)?$/.test(TUTOR_MODEL);
-  const disableReasoning = process.env.VERCEL_ENV === 'preview' && qwen37 && process.env.AI_TEACHER_DISABLE_REASONING === 'true';
+  const qwen37 = /^qwen\/qwen3\.7-plus(?:-20260602)?(?::free)?$/.test(TUTOR_MODEL);
+  // Qwen 3.7 Plus can spend most of the serverless budget on internal reasoning.
+  // Disable it by default in every environment; set the existing flag to "false" only for an intentional comparison.
+  const disableReasoning = qwen37 && process.env.AI_TEACHER_DISABLE_REASONING !== 'false';
   const tutorMaxTokens = disableReasoning ? 1024 : 8192;
   try {
     const { resp, usedFallback } = await callOpenRouter({
