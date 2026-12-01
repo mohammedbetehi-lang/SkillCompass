@@ -1749,3 +1749,321 @@ test('الطلبات الخارجية المحجوبة تقتصر على الن�
     await context.close();
   }
 });
+
+// =====================
+// BUG-04: Assessment Wizard Reset & Keyboard Accessibility
+// =====================
+
+test('BUG-04 Test A: إعادة فتح التقييم لمسار مهارة جديد يبدأ من الخطوة 1 دون بقايا سابقة', async () => {
+  const { context, page, report } = await openPage(VIEWPORTS[1]);
+  try {
+    // 1) إكمال التقييم الأول من الصفحة الرئيسية حتى صفحة المسار ثم التسجيل ودخول الجلسة
+    await page.click('#page1 button.btn-primary');
+    await page.waitForSelector('#page2.active', { state: 'visible' });
+
+    await page.locator(`#step-1 .option-card[onclick*="'entrepreneur'"]`).click();
+    await page.locator('#step-1 button', { hasText: 'التالي' }).click();
+    await page.locator(`#step-2 .option-card[onclick*="'ecommerce'"]`).click();
+    await page.locator('#step-2 button', { hasText: 'التالي' }).click();
+    await page.locator(`#step-3 .option-card[onclick*="'beginner'"]`).click();
+    await page.locator('#step-3 button', { hasText: 'التالي' }).click();
+    // تحفيز رسالة خطأ الخطوة 4 قبل الاختيار للتحقق من عدم بقاء أي خطأ لاحقاً
+    await page.click('text=عرض المسار التعليمي');
+    assert.equal(await page.locator('#error-step4').evaluate((e) => e.classList.contains('show')), true);
+    await page.locator(`#step-4 .option-card[onclick*="'video'"]`).click();
+    await page.click('text=عرض المسار التعليمي');
+    await page.waitForSelector('#page3.active', { state: 'visible' });
+
+    await page.click('#page3 button.btn-primary');
+    await page.waitForSelector('#page4.active', { state: 'visible' });
+    await page.fill('#reg-name', 'سارة فحص');
+    await page.fill('#reg-email', 'sara.bug04@example.com');
+    await page.click('text=إنشاء الملف المحلي');
+    await page.waitForSelector('#page5.active', { state: 'visible' });
+
+    // 2) فتح مسار مهارة آخر من لوحة التحكم (simulationGateStudy -> startNewAssessment)
+    await page.click('[data-simulation-gate="page10"] .sim-gate-link');
+    await page.waitForSelector('#page2.active', { state: 'visible' });
+
+    const resetState = await page.evaluate(() => ({
+      currentStep,
+      wizardSelections: { ...wizardSelections },
+      step1Visible: getComputedStyle(document.getElementById('step-1')).display !== 'none',
+      step2Visible: getComputedStyle(document.getElementById('step-2')).display !== 'none',
+      step3Visible: getComputedStyle(document.getElementById('step-3')).display !== 'none',
+      step4Visible: getComputedStyle(document.getElementById('step-4')).display !== 'none',
+      dots: [...document.querySelectorAll('#wizard-steps .step-dot')].map((d) => ({
+        active: d.classList.contains('active'),
+        completed: d.classList.contains('completed'),
+      })),
+      selectedCount: document.querySelectorAll('#page2 .option-card.selected').length,
+      pressedTrueCount: document.querySelectorAll('#page2 .option-card[aria-pressed="true"]').length,
+      shownErrorsCount: document.querySelectorAll('#page2 .error-msg.show').length,
+    }));
+
+    assert.equal(resetState.currentStep, 1);
+    assert.deepEqual(resetState.wizardSelections, {});
+    assert.equal(resetState.step1Visible, true);
+    assert.equal(resetState.step2Visible, false);
+    assert.equal(resetState.step3Visible, false);
+    assert.equal(resetState.step4Visible, false);
+    assert.deepEqual(resetState.dots, [
+      { active: true, completed: false },
+      { active: false, completed: false },
+      { active: false, completed: false },
+      { active: false, completed: false },
+    ]);
+    assert.equal(resetState.selectedCount, 0);
+    assert.equal(resetState.pressedTrueCount, 0);
+    assert.equal(resetState.shownErrorsCount, 0);
+    await shot(page, 'bug04-testA-reopened-step1');
+
+    // 3) إكمال التقييم الجديد بالكامل لمسار التسويق الرقمي بمستوى متوسط
+    await page.locator(`#step-1 .option-card[onclick*="'career'"]`).click();
+    await page.locator('#step-1 button', { hasText: 'التالي' }).click();
+    await page.locator(`#step-2 .option-card[onclick*="'marketing'"]`).click();
+    await page.locator('#step-2 button', { hasText: 'التالي' }).click();
+    await page.locator(`#step-3 .option-card[onclick*="'intermediate'"]`).click();
+    await page.locator('#step-3 button', { hasText: 'التالي' }).click();
+    await page.locator(`#step-4 .option-card[onclick*="'interactive'"]`).click();
+    await page.click('text=عرض المسار التعليمي');
+    await page.waitForSelector('#page3.active', { state: 'visible' });
+    assert.match(await page.locator('#path-summary').innerText(), /التسويق الرقمي/);
+    assert.equal(await page.evaluate(() => userProfile.skill), 'marketing');
+
+    // 4) التحقق أيضاً من مسار openPlacementTest لمستخدم متوسط يطلب مهارة مختلفة
+    await page.evaluate(() => openPlacementTest('project'));
+    await page.waitForSelector('#page2.active', { state: 'visible' });
+    assert.equal(await page.evaluate(() => currentStep), 1);
+    assert.equal(await page.locator('#step-1').isVisible(), true);
+    assert.equal(await page.locator('#step-4').isVisible(), false);
+    assert.equal(await page.locator('#page2 .option-card.selected').count(), 0);
+
+    expectClean(report);
+  } finally {
+    await context.close();
+  }
+});
+
+test('BUG-04 Test B: زر «← تعديل الاختيارات» في الصفحة 3 يحافظ على جميع الاختيارات والخطوة الحالية', async () => {
+  const { context, page, report } = await openPage(VIEWPORTS[1]);
+  try {
+    await page.click('#page1 button.btn-primary');
+    await page.waitForSelector('#page2.active', { state: 'visible' });
+
+    await page.locator(`#step-1 .option-card[onclick*="'career'"]`).click();
+    await page.locator('#step-1 button', { hasText: 'التالي' }).click();
+    await page.locator(`#step-2 .option-card[onclick*="'project'"]`).click();
+    await page.locator('#step-2 button', { hasText: 'التالي' }).click();
+    await page.locator(`#step-3 .option-card[onclick*="'intermediate'"]`).click();
+    await page.locator('#step-3 button', { hasText: 'التالي' }).click();
+    await page.locator(`#step-4 .option-card[onclick*="'interactive'"]`).click();
+    await page.click('text=عرض المسار التعليمي');
+    await page.waitForSelector('#page3.active', { state: 'visible' });
+
+    // الضغط على «← تعديل الاختيارات» يجب ألا يصفر الويزارد أو يعيده قسراً للخطوة 1
+    await page.locator('#page3 button', { hasText: 'تعديل الاختيارات' }).click();
+    await page.waitForSelector('#page2.active', { state: 'visible' });
+
+    const preserved = await page.evaluate(() => ({
+      currentStep,
+      wizardSelections: { ...wizardSelections },
+      step4Visible: getComputedStyle(document.getElementById('step-4')).display !== 'none',
+      step1Visible: getComputedStyle(document.getElementById('step-1')).display !== 'none',
+      selectedValues: [...document.querySelectorAll('#page2 .option-card.selected')].map((el) => el.getAttribute('onclick')),
+      pressedTrueValues: [...document.querySelectorAll('#page2 .option-card[aria-pressed="true"]')].map((el) => el.getAttribute('onclick')),
+    }));
+
+    assert.equal(preserved.currentStep, 4);
+    assert.equal(preserved.step4Visible, true);
+    assert.equal(preserved.step1Visible, false);
+    assert.deepEqual(preserved.wizardSelections, {
+      goal: 'career',
+      skill: 'project',
+      level: 'intermediate',
+      style: 'interactive',
+    });
+    assert.equal(preserved.selectedValues.length, 4);
+    assert.deepEqual(preserved.selectedValues, preserved.pressedTrueValues);
+
+    // الرجوع عبر «السابق» يؤكد بقاء التحديد في كل خطوة
+    await page.locator('#step-4 button', { hasText: 'السابق' }).click();
+    assert.equal(await page.locator(`#step-3 .option-card[onclick*="'intermediate'"]`).evaluate((e) => e.classList.contains('selected') && e.getAttribute('aria-pressed') === 'true'), true);
+    await page.locator('#step-3 button', { hasText: 'السابق' }).click();
+    assert.equal(await page.locator(`#step-2 .option-card[onclick*="'project'"]`).evaluate((e) => e.classList.contains('selected') && e.getAttribute('aria-pressed') === 'true'), true);
+    await page.locator('#step-2 button', { hasText: 'السابق' }).click();
+    assert.equal(await page.locator(`#step-1 .option-card[onclick*="'career'"]`).evaluate((e) => e.classList.contains('selected') && e.getAttribute('aria-pressed') === 'true'), true);
+    await shot(page, 'bug04-testB-edit-selections-preserved');
+
+    expectClean(report);
+  } finally {
+    await context.close();
+  }
+});
+
+test('BUG-04 Test C: الوصول الكامل بلوحة المفاتيح لبطاقات التقييم الـ15 دون قفز تمرير الصفحة', async () => {
+  const { context, page, report } = await openPage({ name: 'short-viewport', width: 900, height: 480 });
+  try {
+    await page.click('#page1 button.btn-primary');
+    await page.waitForSelector('#page2.active', { state: 'visible' });
+
+    const a11yInventory = await page.evaluate(() => {
+      const wizardCards = [...document.querySelectorAll('#page2 .option-card')];
+      const mktCards = [...document.querySelectorAll('#page10 .option-card')];
+      return {
+        wizardCardCount: wizardCards.length,
+        allHaveTabindex: wizardCards.every((c) => c.getAttribute('tabindex') === '0'),
+        allHaveRoleButton: wizardCards.every((c) => c.getAttribute('role') === 'button'),
+        allDefaultAriaFalse: wizardCards.every((c) => c.getAttribute('aria-pressed') === 'false'),
+        mktCardsUntouched: mktCards.every((c) => !c.hasAttribute('onkeydown')),
+      };
+    });
+    assert.deepEqual(a11yInventory, {
+      wizardCardCount: 15,
+      allHaveTabindex: true,
+      allHaveRoleButton: true,
+      allDefaultAriaFalse: true,
+      mktCardsUntouched: true,
+    });
+
+    // الانتقال بمفتاح Tab حتى تصل البؤرة إلى البطاقة الأولى في الخطوة 1
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press('Tab');
+      const onFirstCard = await page.evaluate(() => {
+        const first = document.querySelector('#step-1 .option-card');
+        return document.activeElement === first;
+      });
+      if (onFirstCard) break;
+    }
+
+    const focusCheck = await page.evaluate(() => {
+      const first = document.querySelector('#step-1 .option-card');
+      const cs = getComputedStyle(first);
+      return {
+        isActive: document.activeElement === first,
+        matchesFocusVisible: first.matches(':focus-visible'),
+        outlineStyle: cs.outlineStyle,
+        outlineWidth: cs.outlineWidth,
+      };
+    });
+    assert.equal(focusCheck.isActive, true, 'البطاقة الأولى استقبلت التركيز عبر Tab');
+    assert.equal(focusCheck.matchesFocusVisible, true);
+    assert.equal(focusCheck.outlineStyle, 'solid');
+    assert.notEqual(focusCheck.outlineWidth, '0px');
+
+    // التفعيل بمفتاح Enter على البطاقة الأولى
+    await page.keyboard.press('Enter');
+    assert.deepEqual(
+      await page.evaluate(() => [...document.querySelectorAll('#step-1 .option-card')].map((c) => ({
+        selected: c.classList.contains('selected'),
+        pressed: c.getAttribute('aria-pressed'),
+      }))),
+      [
+        { selected: true, pressed: 'true' },
+        { selected: false, pressed: 'false' },
+        { selected: false, pressed: 'false' },
+        { selected: false, pressed: 'false' },
+      ]
+    );
+    await shot(page, 'bug04-testC-keyboard-focus-and-enter');
+
+    // الانتقال عبر Tab للبطاقة الثانية وتفعيلها بمفتاح Space مع التحقق من عدم حدوث قفز تمرير
+    await page.keyboard.press('Tab');
+    const canScroll = await page.evaluate(() => {
+      window.scrollTo(0, 20);
+      return { scrollBefore: window.scrollY, maxScroll: document.documentElement.scrollHeight - window.innerHeight };
+    });
+    assert.equal(canScroll.maxScroll > 20, true, 'الصفحة قابلة للتمرير لاختبار منع قفز Space بصدق');
+    await page.keyboard.press('Space');
+
+    const afterSpace = await page.evaluate(() => ({
+      scrollAfter: window.scrollY,
+      goalSelection: wizardSelections.goal,
+      cards: [...document.querySelectorAll('#step-1 .option-card')].map((c) => ({
+        selected: c.classList.contains('selected'),
+        pressed: c.getAttribute('aria-pressed'),
+      })),
+    }));
+    assert.equal(afterSpace.scrollAfter, canScroll.scrollBefore, 'مفتاح Space لم يسبب تمرير الصفحة');
+    assert.equal(afterSpace.goalSelection, 'career');
+    assert.deepEqual(afterSpace.cards, [
+      { selected: false, pressed: 'false' },
+      { selected: true, pressed: 'true' },
+      { selected: false, pressed: 'false' },
+      { selected: false, pressed: 'false' },
+    ]);
+
+    expectClean(report);
+  } finally {
+    await context.close();
+  }
+});
+
+test('BUG-04 Test D: فتح المعالج والتنقل داخله دون إكماله لا يمس userProfile أو التقدم أو SkillCoins أو المهارات الأخرى', async () => {
+  const { context, page, report } = await openPage(VIEWPORTS[1]);
+  try {
+    await seedAndReload(page, {
+      skillcompass_profile: {
+        id: 'prof-bug04-integrity',
+        name: 'أمين',
+        email: 'amine@example.com',
+        goal: 'entrepreneur',
+        skill: 'ecommerce',
+        level: 'beginner',
+        style: 'video',
+      },
+      skillcompass_progress: {
+        completedLessons: [1, 2],
+        quizPassedLessons: [1, 2],
+        skillCoins: 75,
+        lastQuizResult: null,
+        progressSkill: 'ecommerce',
+        lessonProgressBySkill: {
+          finance: { completedLessons: [25], quizPassedLessons: [25] },
+        },
+      },
+    });
+    await page.evaluate(() => navigateTo('page5'));
+    await page.waitForSelector('#page5.active', { state: 'visible' });
+
+    const beforeSnapshot = await page.evaluate(() => ({
+      profileMem: JSON.parse(JSON.stringify(userProfile)),
+      progressMem: JSON.parse(JSON.stringify(userProgress)),
+      profileStorage: JSON.parse(localStorage.getItem('skillcompass_profile')),
+      progressStorage: JSON.parse(localStorage.getItem('skillcompass_progress')),
+    }));
+
+    // فتح المعالج لمسار مختلف والتنقل بين الخطوات واختيار قيم مؤقتة دون الضغط على «عرض المسار التعليمي»
+    await page.click('[data-simulation-gate="page10"] .sim-gate-link');
+    await page.waitForSelector('#page2.active', { state: 'visible' });
+    await page.locator(`#step-1 .option-card[onclick*="'knowledge'"]`).click();
+    await page.locator('#step-1 button', { hasText: 'التالي' }).click();
+    await page.locator(`#step-2 .option-card[onclick*="'marketing'"]`).click();
+    await page.locator('#step-2 button', { hasText: 'التالي' }).click();
+    await page.locator(`#step-3 .option-card[onclick*="'advanced'"]`).click();
+    await page.locator('#step-3 button', { hasText: 'السابق' }).click();
+    await page.evaluate(() => navigateTo('page5'));
+    await page.waitForSelector('#page5.active', { state: 'visible' });
+
+    const afterSnapshot = await page.evaluate(() => ({
+      profileMem: JSON.parse(JSON.stringify(userProfile)),
+      progressMem: JSON.parse(JSON.stringify(userProgress)),
+      profileStorage: JSON.parse(localStorage.getItem('skillcompass_profile')),
+      progressStorage: JSON.parse(localStorage.getItem('skillcompass_progress')),
+    }));
+
+    assert.deepEqual(afterSnapshot.profileMem, beforeSnapshot.profileMem);
+    assert.deepEqual(afterSnapshot.progressMem, beforeSnapshot.progressMem);
+    assert.deepEqual(afterSnapshot.profileStorage, beforeSnapshot.profileStorage);
+    assert.deepEqual(afterSnapshot.progressStorage, beforeSnapshot.progressStorage);
+    assert.equal(afterSnapshot.progressMem.skillCoins, 75);
+    assert.deepEqual(afterSnapshot.progressMem.completedLessons, [1, 2]);
+    assert.deepEqual(afterSnapshot.progressMem.lessonProgressBySkill, {
+      finance: { completedLessons: [25], quizPassedLessons: [25] },
+    });
+
+    expectClean(report);
+  } finally {
+    await context.close();
+  }
+});
