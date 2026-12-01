@@ -98,6 +98,7 @@ label { display: block; margin-bottom: 6px; color: var(--text-muted); font-weigh
 }
 .option-card:hover { border-color: var(--border-active); transform: translateY(-2px); }
 .option-card.selected { border-color: var(--primary); background: rgba(99, 102, 241, 0.1); }
+#page2 .option-card:focus-visible { outline: 2px solid var(--border-active); outline-offset: 3px; border-color: var(--border-active); }
 .option-card h3 { margin-bottom: 8px; color: var(--primary); }
 .option-card p { color: var(--text-muted); font-size: 0.9rem; }
 
@@ -416,19 +417,19 @@ label { display: block; margin-bottom: 6px; color: var(--text-muted); font-weigh
 <div id="step-1">
 <h2 class="mb-2 text-center">ما هدفك من التعلم؟</h2>
 <div class="grid-2">
-<div class="option-card" onclick="selectOption('goal','entrepreneur',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('goal','entrepreneur',this)" onkeydown="handleWizardCardKeydown(event,'goal','entrepreneur',this)">
 <h3>🚀 ريادة الأعمال</h3>
 <p>أريد أن أبدأ مشروعي الخاص</p>
 </div>
-<div class="option-card" onclick="selectOption('goal','career',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('goal','career',this)" onkeydown="handleWizardCardKeydown(event,'goal','career',this)">
 <h3>💼 التطوير الوظيفي</h3>
 <p>أريد تطوير مهاراتي المهنية</p>
 </div>
-<div class="option-card" onclick="selectOption('goal','freelance',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('goal','freelance',this)" onkeydown="handleWizardCardKeydown(event,'goal','freelance',this)">
 <h3>🌐 العمل الحر</h3>
 <p>أريد العمل كمستقل</p>
 </div>
-<div class="option-card" onclick="selectOption('goal','knowledge',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('goal','knowledge',this)" onkeydown="handleWizardCardKeydown(event,'goal','knowledge',this)">
 <h3>📖 المعرفة العامة</h3>
 <p>أريد فهم عالم الأعمال</p>
 </div>
@@ -440,19 +441,19 @@ label { display: block; margin-bottom: 6px; color: var(--text-muted); font-weigh
 <div id="step-2" style="display:none">
 <h2 class="mb-2 text-center">ما المهارة التي تريد تعلمها؟</h2>
 <div class="grid-2">
-<div class="option-card" onclick="selectOption('skill','ecommerce',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('skill','ecommerce',this)" onkeydown="handleWizardCardKeydown(event,'skill','ecommerce',this)">
 <h3>🛒 التجارة الإلكترونية</h3>
 <p>بناء متجر إلكتروني وإدارته</p>
 </div>
-<div class="option-card" onclick="selectOption('skill','marketing',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('skill','marketing',this)" onkeydown="handleWizardCardKeydown(event,'skill','marketing',this)">
 <h3>📱 التسويق الرقمي</h3>
 <p>التسويق عبر وسائل التواصل</p>
 </div>
-<div class="option-card" onclick="selectOption('skill','project',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('skill','project',this)" onkeydown="handleWizardCardKeydown(event,'skill','project',this)">
 <h3>📊 إدارة المشاريع</h3>
 <p>إدارة المشاريع بكفاءة</p>
 </div>
-<div class="option-card" onclick="selectOption('skill','finance',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('skill','finance',this)" onkeydown="handleWizardCardKeydown(event,'skill','finance',this)">
 <h3>💰 المالية الشخصية</h3>
 <p>إدارة الأموال والاستثمار</p>
 </div>
@@ -467,15 +468,15 @@ label { display: block; margin-bottom: 6px; color: var(--text-muted); font-weigh
 <div id="step-3" style="display:none">
 <h2 class="mb-2 text-center">ما مستواك الحالي؟</h2>
 <div class="grid-3">
-<div class="option-card" onclick="selectOption('level','beginner',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('level','beginner',this)" onkeydown="handleWizardCardKeydown(event,'level','beginner',this)">
 <h3>🌱 مبتدئ</h3>
 <p>لا خبرة سابقة</p>
 </div>
-<div class="option-card" onclick="selectOption('level','intermediate',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('level','intermediate',this)" onkeydown="handleWizardCardKeydown(event,'level','intermediate',this)">
 <h3>🌿 متوسط</h3>
 <p>لدي بعض الخبرة</p>
 </div>
-<div class="option-card" onclick="selectOption('level','advanced',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('level','advanced',this)" onkeydown="handleWizardCardKeydown(event,'level','advanced',this)">
 <h3>🌳 متقدم</h3>
 <p>خبير وأريد التعمق</p>
 </div>
@@ -490,19 +491,19 @@ label { display: block; margin-bottom: 6px; color: var(--text-muted); font-weigh
 <div id="step-4" style="display:none">
 <h2 class="mb-2 text-center">ما نمط التعلم المفضل لديك؟</h2>
 <div class="grid-2">
-<div class="option-card" onclick="selectOption('style','video',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('style','video',this)" onkeydown="handleWizardCardKeydown(event,'style','video',this)">
 <h3>🎥 فيديو + تطبيق</h3>
 <p>تعلم بالمشاهدة ثم التطبيق</p>
 </div>
-<div class="option-card" onclick="selectOption('style','reading',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('style','reading',this)" onkeydown="handleWizardCardKeydown(event,'style','reading',this)">
 <h3>📖 قراءة + تمارين</h3>
 <p>تعلم بالقراءة والتمارين</p>
 </div>
-<div class="option-card" onclick="selectOption('style','interactive',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('style','interactive',this)" onkeydown="handleWizardCardKeydown(event,'style','interactive',this)">
 <h3>🎮 تفاعلي + محاكاة</h3>
 <p>تعلم بالتفاعل والمحاكاة</p>
 </div>
-<div class="option-card" onclick="selectOption('style','mixed',this)">
+<div class="option-card" role="button" tabindex="0" aria-pressed="false" onclick="selectOption('style','mixed',this)" onkeydown="handleWizardCardKeydown(event,'style','mixed',this)">
 <h3>🔄 مختلط</h3>
 <p>مزيج من جميع الأساليب</p>
 </div>
@@ -1585,7 +1586,7 @@ function simulationGateStudy(pageId) {
   if (!g.gate) return;
   if (!g.correctSkill) {
     showToast(`افتح مسار ${g.gate.name} أولاً من التقييم.`);
-    navigateTo('page2');
+    startNewAssessment();
     return;
   }
   const isAdvanced = userProfile.level === 'intermediate' || userProfile.level === 'advanced';
@@ -4802,9 +4803,50 @@ sim2Load();
 function selectOption(category, value, el) {
   wizardSelections[category] = value;
   const parent = el.parentElement;
-  parent.querySelectorAll('.option-card').forEach(c => c.classList.remove('selected'));
+  const inWizard = Boolean(el.closest && el.closest('#page2'));
+  if (parent && parent.querySelectorAll) {
+    parent.querySelectorAll('.option-card').forEach(c => {
+      c.classList.remove('selected');
+      if (inWizard || (c.getAttribute && c.getAttribute('aria-pressed') !== null)) {
+        c.setAttribute('aria-pressed', 'false');
+      }
+    });
+  }
   el.classList.add('selected');
+  if (inWizard || (el.getAttribute && el.getAttribute('aria-pressed') !== null)) {
+    el.setAttribute('aria-pressed', 'true');
+  }
 }
+
+function handleWizardCardKeydown(event, category, value, el) {
+  if (!event) return;
+  if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+    event.preventDefault();
+    selectOption(category, value, el);
+  }
+}
+
+function startNewAssessment() {
+  currentStep = 1;
+  wizardSelections = {};
+  for (let i = 1; i <= 4; i++) {
+    const stepEl = document.getElementById('step-' + i);
+    if (stepEl) stepEl.style.display = i === 1 ? 'block' : 'none';
+    const errEl = document.getElementById('error-step' + i);
+    if (errEl) errEl.classList.remove('show');
+  }
+  document.querySelectorAll('#wizard-steps .step-dot').forEach((dot, idx) => {
+    dot.classList.remove('active', 'completed');
+    if (idx === 0) dot.classList.add('active');
+  });
+  document.querySelectorAll('#page2 .option-card').forEach(card => {
+    card.classList.remove('selected');
+    card.setAttribute('aria-pressed', 'false');
+  });
+  navigateTo('page2');
+}
+window.startNewAssessment = startNewAssessment;
+window.handleWizardCardKeydown = handleWizardCardKeydown;
 
 function nextStep(step) {
   const required = {1:'goal',2:'skill',3:'level',4:'style'};
@@ -5080,7 +5122,7 @@ function openPlacementTest(skillId) {
   if (!skill) return;
   if (skillId !== userProfile.skill) {
     showToast(`افتح مسار ${skill.name} أولاً من التقييم`);
-    navigateTo('page2');
+    startNewAssessment();
     return;
   }
   placementTest.skill = skillId;
