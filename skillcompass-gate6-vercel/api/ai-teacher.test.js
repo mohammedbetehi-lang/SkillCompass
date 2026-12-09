@@ -3,8 +3,19 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const previous = { key:process.env.OPENROUTER_API_KEY, flag:process.env.AI_TEACHER_DISABLE_REASONING, model:process.env.OPENROUTER_MODEL, vercel:process.env.VERCEL_ENV };
+const previous = {
+  key:process.env.OPENROUTER_API_KEY,
+  geminiKey:process.env.GEMINI_API_KEY,
+  geminiModel:process.env.GEMINI_MODEL,
+  provider:process.env.AI_TEACHER_PROVIDER,
+  flag:process.env.AI_TEACHER_DISABLE_REASONING,
+  model:process.env.OPENROUTER_MODEL,
+  vercel:process.env.VERCEL_ENV,
+};
 delete process.env.OPENROUTER_MODEL;
+delete process.env.GEMINI_API_KEY;
+delete process.env.GEMINI_MODEL;
+delete process.env.AI_TEACHER_PROVIDER;
 process.env.OPENROUTER_API_KEY = 'offline-test-only';
 process.env.VERCEL_ENV = 'preview';
 const handler = require('./ai-teacher');
@@ -13,18 +24,35 @@ const realFetch = global.fetch, realSetTimeout = global.setTimeout, realNow = Da
 const calls = [];
 function reply(json) { return { ok:true, status:200, json:async()=>json }; }
 function completion(finish = 'stop') { return {choices:[{finish_reason:finish,message:{content:'إجابة تعليمية تجريبية'}}]}; }
-async function run(question, fn = handler) {
-  const res = { statusCode:200, status(n){this.statusCode=n;return this}, json(v){this.body=v;return this} };
-  await fn({method:'POST',body:{skillId:'ecommerce',lessonId:4,question}},res); return res;
+async function run(question, fn = handler, headers = undefined) {
+  const headersOut = {};
+  const res = {
+    statusCode:200,
+    headersOut,
+    setHeader(k, v){ headersOut[k.toLowerCase()] = v; },
+    status(n){this.statusCode=n;return this},
+    json(v){this.body=v;return this},
+  };
+  await fn({method:'POST',headers,body:{skillId:'ecommerce',lessonId:4,question}},res); return res;
 }
 test.after(() => {
   global.fetch=realFetch; global.setTimeout=realSetTimeout; Date.now=realNow;
-  for (const [name,value] of [['OPENROUTER_API_KEY',previous.key],['AI_TEACHER_DISABLE_REASONING',previous.flag],['OPENROUTER_MODEL',previous.model],['VERCEL_ENV',previous.vercel]]) {
+  for (const [name,value] of [
+    ['OPENROUTER_API_KEY',previous.key],
+    ['GEMINI_API_KEY',previous.geminiKey],
+    ['GEMINI_MODEL',previous.geminiModel],
+    ['AI_TEACHER_PROVIDER',previous.provider],
+    ['AI_TEACHER_DISABLE_REASONING',previous.flag],
+    ['OPENROUTER_MODEL',previous.model],
+    ['VERCEL_ENV',previous.vercel],
+  ]) {
     if(value===undefined) delete process.env[name]; else process.env[name]=value;
   }
 });
 test.beforeEach(() => {
   calls.length=0; global.setTimeout=realSetTimeout; Date.now=realNow; process.env.VERCEL_ENV='preview';
+  delete process.env.GEMINI_API_KEY; delete process.env.GEMINI_MODEL; delete process.env.AI_TEACHER_PROVIDER;
+  if (typeof handler._resetIpRateBuckets === 'function') handler._resetIpRateBuckets();
   global.fetch=async (_url,opts) => {calls.push(opts); return reply(completion());};
 });
 test('Qwen 3.7 tutor request disables reasoning in Preview', async () => {
@@ -619,3 +647,90 @@ test('classifier HTTP failure returns ai_unavailable instead of a false out-of-s
   assert.equal(r.body.allowed,undefined);
   assert.equal(r.body.message,undefined);
 });
+
+// ── Gemini provider & Quota / Rate-Limit Guard ──
+test('GEMINI_API_KEY switches tutor and classifier to gemini-3.5-flash-lite on Google OpenAI endpoint', async () => {
+  process.env.GEMINI_API_KEY = 'gemini-offline-test-key';
+  const urls = [];
+  global.fetch = async (url, opts) => {
+    urls.push(url);
+    calls.push(opts);
+    if (urls.length === 1) {
+      return reply({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ in_scope: true, reason: 'ok' }) } }] });
+    }
+    return reply({ choices: [{ finish_reason: 'stop', message: { content: 'شرح مبسط من Gemini' } }] });
+  };
+
+  const r = await run('اشرح لي كيف نربط بين التكلفة والسعر في المتجر؟');
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.body.allowed, true);
+  assert.equal(r.body.answer, 'شرح مبسط من Gemini');
+  assert.equal(urls.length, 2);
+  assert.equal(urls[0], 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+  assert.equal(urls[1], 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+
+  const clsBody = JSON.parse(calls[0].body);
+  assert.equal(clsBody.model, 'gemini-3.5-flash-lite');
+  assert.equal(clsBody.max_tokens, 256);
+  assert.equal(clsBody.reasoning_effort, 'minimal');
+  assert.equal(clsBody.reasoning, undefined);
+  assert.equal(calls[0].headers.Authorization, 'Bearer gemini-offline-test-key');
+  assert.equal(calls[0].headers['HTTP-Referer'], undefined);
+
+  const tutorBody = JSON.parse(calls[1].body);
+  assert.equal(tutorBody.model, 'gemini-3.5-flash-lite');
+  assert.equal(tutorBody.max_tokens, 1536);
+  assert.equal(tutorBody.reasoning_effort, 'minimal');
+  assert.equal(tutorBody.reasoning, undefined);
+});
+
+test('Gemini HTTP 429 returns 429 provider_quota_exceeded and sanitizes array error payload', async () => {
+  process.env.GEMINI_API_KEY = 'gemini-offline-test-key';
+  await withLog(async (logged) => {
+    const gemini429 = [{ error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'PRIVATE_GEMINI_QUOTA_DETAIL' } }];
+    global.fetch = async (_url, opts) => { calls.push(opts); return { ok: false, status: 429, body: errBody(gemini429) }; };
+    const r = await run(direct);
+    assert.equal(r.statusCode, 429);
+    assert.equal(r.body.error, 'provider_quota_exceeded');
+    assert.equal(logged.length, 1);
+    assert.doesNotMatch(logged[0], /PRIVATE_GEMINI_QUOTA_DETAIL/);
+    const e = parsedLog(logged);
+    assert.equal(e.provider, 'gemini');
+    assert.equal(e.error_code, 429);
+  });
+});
+
+test('AI_TEACHER_PROVIDER=openrouter overrides GEMINI_API_KEY when explicitly set', async () => {
+  process.env.GEMINI_API_KEY = 'gemini-offline-test-key';
+  process.env.AI_TEACHER_PROVIDER = 'openrouter';
+  let calledUrl = '';
+  global.fetch = async (url, opts) => { calledUrl = url; calls.push(opts); return reply(completion()); };
+  const r = await run(direct);
+  assert.equal(r.statusCode, 200);
+  assert.equal(calledUrl, 'https://openrouter.ai/api/v1/chat/completions');
+});
+
+test('server IP rate limit blocks burst abuse above 6 requests/minute without calling AI provider', async () => {
+  const hdrsA = { 'x-forwarded-for': '198.51.100.42' };
+  const hdrsB = { 'x-forwarded-for': '198.51.100.99' };
+
+  for (let i = 0; i < 6; i++) {
+    const okRes = await run(direct, handler, hdrsA);
+    assert.equal(okRes.statusCode, 200);
+  }
+  assert.equal(calls.length, 6);
+
+  // الطلب السابع من نفس الـ IP خلال الدقيقة يُرفض بـ 429 دون استدعاء fetch
+  const blocked = await run(direct, handler, hdrsA);
+  assert.equal(blocked.statusCode, 429);
+  assert.equal(blocked.body.error, 'rate_limited');
+  assert.equal(typeof blocked.body.retryAfterSeconds, 'number');
+  assert.ok(blocked.headersOut['retry-after']);
+  assert.equal(calls.length, 6, 'blocked request must not spend any upstream AI call');
+
+  // مستخدم آخر بعنوان IP مختلف يعمل بشكل طبيعي
+  const otherUser = await run(direct, handler, hdrsB);
+  assert.equal(otherUser.statusCode, 200);
+  assert.equal(calls.length, 7);
+});
+

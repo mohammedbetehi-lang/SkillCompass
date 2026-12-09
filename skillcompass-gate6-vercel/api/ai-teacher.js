@@ -3,7 +3,7 @@
 
 const { resolveLesson, CURRICULUM } = require('../lib/curriculum');
 const { checkScope }    = require('../lib/scopeGuard');
-const { callOpenRouter } = require('../lib/openrouter');
+const { callOpenRouter, resolveAiProviderConfig } = require('../lib/openrouter');
 const { buildLessonContext } = require('../lib/lessonContent');
 
 // simIds المسموح بها — يُشتق من curriculum مباشرة لضمان التوافق دائماً
@@ -308,11 +308,12 @@ async function readBodyCapped(resp, maxBytes) {
   }
 }
 
-/** parseProviderError — يستخرج كائن error من JSON، أو null إذا كان الجسم غير صالح. */
+/** parseProviderError — يستخرج كائن error من JSON (بما يشمل مصفوفة خطأ Gemini)، أو null إذا كان الجسم غير صالح. */
 function parseProviderError(text) {
   if (!text) return null;
   let parsed;
   try { parsed = JSON.parse(text); } catch { return null; }
+  if (Array.isArray(parsed) && parsed.length > 0) parsed = parsed[0];
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const e = parsed.error;
   return e && typeof e === 'object' && !Array.isArray(e) ? e : null;
@@ -434,9 +435,6 @@ async function readProviderErrorDiagnostics(resp) {
     category: classifyProviderError(resp.status, diag),
   };
 }
-
-const TUTOR_MODEL      = process.env.OPENROUTER_MODEL || 'qwen/qwen3.7-plus';
-const CLASSIFIER_MODEL = process.env.OPENROUTER_CLASSIFIER_MODEL || TUTOR_MODEL;
 
 function outOfScopeMessage(skillName, lessonTitle) {
   return `هذا السؤال خارج نطاق درس "${lessonTitle}" ضمن تخصص "${skillName}". ` +
@@ -580,15 +578,69 @@ function buildSimContextPrompt(simContext) {
 const TOTAL_BUDGET_MS = 25000;
 const MIN_TUTOR_MS = 3000;
 
+// حماية خادمية من استنزاف حصة الاستدعاءات لكل عنوان IP (تعمل فقط عند وجود ترويسات وكيل حقيقية على الخادم).
+const IP_BURST_WINDOW_MS = 60 * 1000;
+const IP_BURST_MAX = 6;
+const IP_HOUR_WINDOW_MS = 60 * 60 * 1000;
+const IP_HOUR_MAX = 25;
+const IP_BUCKET_CAP = 2000;
+const ipRateBuckets = new Map();
+
+function extractClientIp(req) {
+  const hdrs = req && req.headers;
+  if (!hdrs || typeof hdrs !== 'object') return '';
+  const xff = typeof hdrs['x-forwarded-for'] === 'string' ? hdrs['x-forwarded-for'] : '';
+  const realIp = typeof hdrs['x-real-ip'] === 'string' ? hdrs['x-real-ip'] : '';
+  const candidate = (xff.split(',')[0] || realIp || '').trim();
+  if (!candidate || candidate.length > 64 || !/^[0-9a-fA-F:.\-]+$/.test(candidate)) return '';
+  return candidate;
+}
+
+function checkIpRateLimit(req, nowMs = Date.now()) {
+  const ip = extractClientIp(req);
+  if (!ip) return { allowed: true };
+
+  if (ipRateBuckets.size > IP_BUCKET_CAP) {
+    for (const [key, timestamps] of ipRateBuckets.entries()) {
+      const fresh = timestamps.filter((t) => nowMs - t < IP_HOUR_WINDOW_MS);
+      if (fresh.length === 0) ipRateBuckets.delete(key);
+      else ipRateBuckets.set(key, fresh);
+      if (ipRateBuckets.size <= IP_BUCKET_CAP / 2) break;
+    }
+  }
+
+  const prev = ipRateBuckets.get(ip) || [];
+  const hourValid = prev.filter((t) => nowMs - t < IP_HOUR_WINDOW_MS);
+  if (hourValid.length >= IP_HOUR_MAX) {
+    const oldestHour = hourValid[0];
+    const retryAfterSeconds = Math.max(1, Math.ceil((IP_HOUR_WINDOW_MS - (nowMs - oldestHour)) / 1000));
+    ipRateBuckets.set(ip, hourValid);
+    return { allowed: false, retryAfterSeconds };
+  }
+
+  const burstValid = hourValid.filter((t) => nowMs - t < IP_BURST_WINDOW_MS);
+  if (burstValid.length >= IP_BURST_MAX) {
+    const oldestBurst = burstValid[0];
+    const retryAfterSeconds = Math.max(1, Math.ceil((IP_BURST_WINDOW_MS - (nowMs - oldestBurst)) / 1000));
+    ipRateBuckets.set(ip, hourValid);
+    return { allowed: false, retryAfterSeconds };
+  }
+
+  hourValid.push(nowMs);
+  ipRateBuckets.set(ip, hourValid);
+  return { allowed: true };
+}
+
 async function handleTutorRequest(req, res, { budget, requestStartedAt }) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed. Use POST.' });
     return;
   }
 
-  const apiKey = process.env.OPENROUTER_API_KEY;
+  const providerCfg = resolveAiProviderConfig(process.env);
+  const { provider, apiKey, tutorModel, classifierModel } = providerCfg;
   if (!apiKey) {
-    res.status(500).json({ error: 'OPENROUTER_API_KEY is not configured.' });
+    res.status(500).json({ error: provider === 'gemini' ? 'GEMINI_API_KEY is not configured.' : 'OPENROUTER_API_KEY is not configured.' });
     return;
   }
 
@@ -609,6 +661,15 @@ async function handleTutorRequest(req, res, { budget, requestStartedAt }) {
     return;
   }
 
+  const rateCheck = checkIpRateLimit(req);
+  if (!rateCheck.allowed) {
+    if (typeof res.setHeader === 'function') {
+      res.setHeader('Retry-After', String(rateCheck.retryAfterSeconds));
+    }
+    res.status(429).json({ error: 'rate_limited', retryAfterSeconds: rateCheck.retryAfterSeconds });
+    return;
+  }
+
   // ── تنظيف simContext (ليس bypass — فقط تحقق من البنية) ──
   // نتائج المحاكاة في localStorage فقط، لا يمكن التحقق منها خادمياً.
   // simContext يُعامَل كبيانات سياق إضافية، ويمر checkScope على كل الطلبات.
@@ -619,7 +680,16 @@ async function handleTutorRequest(req, res, { budget, requestStartedAt }) {
   // مباشرة. checkScope لا يُتجاوَز أبداً بناءً على simContext.
   let scope;
   try {
-    scope = await checkScope({ skillId, lessonId, question, apiKey, classifierModel: CLASSIFIER_MODEL, simulationMode: !!cleanSimContext, signal: budget.signal });
+    scope = await checkScope({
+      skillId,
+      lessonId,
+      question,
+      provider,
+      apiKey,
+      classifierModel,
+      simulationMode: !!cleanSimContext,
+      signal: budget.signal,
+    });
   } catch (guardErr) {
     if (budget.signal.aborted) {
       res.status(504).json({ error: 'ai_timeout' });
@@ -683,21 +753,24 @@ async function handleTutorRequest(req, res, { budget, requestStartedAt }) {
     res.status(504).json({ error: 'ai_timeout' });
     return;
   }
-  const qwen37 = /^qwen\/qwen3\.7-plus(?:-20260602)?(?::free)?$/.test(TUTOR_MODEL);
+  const isGemini = provider === 'gemini';
+  const qwen37 = !isGemini && /^qwen\/qwen3\.7-plus(?:-20260602)?(?::free)?$/.test(tutorModel);
   // Qwen 3.7 Plus can spend most of the serverless budget on internal reasoning.
   // Disable it by default in every environment; set the existing flag to "false" only for an intentional comparison.
   const disableReasoning = qwen37 && process.env.AI_TEACHER_DISABLE_REASONING !== 'false';
-  const tutorMaxTokens = disableReasoning ? 1024 : 8192;
+  const tutorMaxTokens = isGemini ? 1536 : (disableReasoning ? 1024 : 8192);
   try {
     const { resp, usedFallback } = await callOpenRouter({
+      provider,
       apiKey,
-      model: TUTOR_MODEL,
+      model: tutorModel,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user',   content: question },
       ],
       maxTokens: tutorMaxTokens,
-      reasoning: disableReasoning ? { enabled: false } : { effort: 'low' },
+      reasoning: isGemini ? undefined : (disableReasoning ? { enabled: false } : { effort: 'low' }),
+      reasoningEffort: isGemini ? 'minimal' : undefined,
       signal: budget.signal,
       referer: process.env.PUBLIC_SITE_URL || 'https://skillcompass.example',
       title: 'SkillCompass AI Teacher',
@@ -707,14 +780,19 @@ async function handleTutorRequest(req, res, { budget, requestStartedAt }) {
       // نُسجّل تشخيصاً محدوداً للخادم فقط، ولا نكشف أي تفاصيل للعميل.
       // لا تُسجَّل message أو raw أو نص السؤال أو أي مفاتيح.
       const providerDiag = await readProviderErrorDiagnostics(resp);
-      console.error('[ai-teacher] OpenRouter request failed', JSON.stringify({
+      console.error(`[ai-teacher] ${isGemini ? 'Gemini' : 'OpenRouter'} request failed`, JSON.stringify({
         event: 'provider_http_error',
+        provider,
         http_status: resp.status,
         ...providerDiag,
       }));
       // إذا انتهت المهلة أثناء قراءة جسم الخطأ، فالنتيجة مهلة لا خطأ مزوّد.
       if (budget.signal.aborted) {
         res.status(504).json({ error: 'ai_timeout' });
+        return;
+      }
+      if (isGemini && resp.status === 429) {
+        res.status(429).json({ error: 'provider_quota_exceeded' });
         return;
       }
       res.status(502).json({ error: 'ai_unavailable' });
@@ -795,7 +873,7 @@ async function handleTutorRequest(req, res, { budget, requestStartedAt }) {
   }
 }
 
-module.exports = async (req, res) => {
+const handler = async (req, res) => {
   const requestStartedAt = Date.now();
   const budget = new AbortController();
   const timer = setTimeout(() => budget.abort(), TOTAL_BUDGET_MS);
@@ -805,3 +883,5 @@ module.exports = async (req, res) => {
     clearTimeout(timer);
   }
 };
+handler._resetIpRateBuckets = () => ipRateBuckets.clear();
+module.exports = handler;

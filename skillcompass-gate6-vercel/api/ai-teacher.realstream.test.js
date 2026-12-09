@@ -4,8 +4,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const previous = { key: process.env.OPENROUTER_API_KEY, flag: process.env.AI_TEACHER_DISABLE_REASONING, vercel: process.env.VERCEL_ENV, model: process.env.OPENROUTER_MODEL };
+const previous = {
+  key: process.env.OPENROUTER_API_KEY,
+  geminiKey: process.env.GEMINI_API_KEY,
+  provider: process.env.AI_TEACHER_PROVIDER,
+  flag: process.env.AI_TEACHER_DISABLE_REASONING,
+  vercel: process.env.VERCEL_ENV,
+  model: process.env.OPENROUTER_MODEL,
+};
 delete process.env.OPENROUTER_MODEL;
+delete process.env.GEMINI_API_KEY;
+delete process.env.AI_TEACHER_PROVIDER;
 process.env.OPENROUTER_API_KEY = 'offline-test-only';
 process.env.VERCEL_ENV = 'preview';
 const handler = require('./ai-teacher');
@@ -19,7 +28,14 @@ console.error = (...a) => logs.push(a.join(' '));
 
 test.after(() => {
   global.fetch = realFetch; global.setTimeout = realSetTimeout; console.error = realError;
-  for (const [name, value] of [['OPENROUTER_API_KEY', previous.key], ['AI_TEACHER_DISABLE_REASONING', previous.flag], ['VERCEL_ENV', previous.vercel], ['OPENROUTER_MODEL', previous.model]]) {
+  for (const [name, value] of [
+    ['OPENROUTER_API_KEY', previous.key],
+    ['GEMINI_API_KEY', previous.geminiKey],
+    ['AI_TEACHER_PROVIDER', previous.provider],
+    ['AI_TEACHER_DISABLE_REASONING', previous.flag],
+    ['VERCEL_ENV', previous.vercel],
+    ['OPENROUTER_MODEL', previous.model],
+  ]) {
     if (value === undefined) delete process.env[name]; else process.env[name] = value;
   }
 });
