@@ -3,7 +3,7 @@
 
 const { resolveLesson, CURRICULUM } = require('../lib/curriculum');
 const { checkScope }    = require('../lib/scopeGuard');
-const { callOpenRouter, resolveAiProviderConfig } = require('../lib/openrouter');
+const { callOpenRouter, resolveAiProviderConfig, _resetGeminiFallbackCache } = require('../lib/openrouter');
 const { buildLessonContext } = require('../lib/lessonContent');
 
 // simIds المسموح بها — يُشتق من curriculum مباشرة لضمان التوافق دائماً
@@ -883,5 +883,8 @@ const handler = async (req, res) => {
     clearTimeout(timer);
   }
 };
-handler._resetIpRateBuckets = () => ipRateBuckets.clear();
+handler._resetIpRateBuckets = () => {
+  ipRateBuckets.clear();
+  _resetGeminiFallbackCache();
+};
 module.exports = handler;

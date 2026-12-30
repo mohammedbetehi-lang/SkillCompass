@@ -734,3 +734,41 @@ test('server IP rate limit blocks burst abuse above 6 requests/minute without ca
   assert.equal(calls.length, 7);
 });
 
+test('Gemini HTTP 404 model retirement automatically falls back to gemini-flash-lite-latest and caches retirement', async () => {
+  process.env.GEMINI_API_KEY = 'gemini-offline-test-key';
+  const requestedModels = [];
+
+  global.fetch = async (_url, opts) => {
+    calls.push(opts);
+    const body = JSON.parse(opts.body);
+    requestedModels.push(body.model);
+    if (body.model === 'gemini-3.5-flash-lite') {
+      return { ok: false, status: 404, body: errBody([{ error: { code: 404, status: 'NOT_FOUND', message: 'model retired' } }]) };
+    }
+    if (body.max_tokens === 256) {
+      return reply({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ in_scope: true, reason: 'ok' }) } }] });
+    }
+    return reply({ choices: [{ finish_reason: 'stop', message: { content: 'رد ناجح عبر gemini-flash-lite-latest' } }] });
+  };
+
+  // السؤال الأول (يحتاج المصنّف + المعلم): المصنّف يكتشف 404 فيحوّل لـ latest، والمعلم يستخدم latest مباشرة دون 404 ثانية
+  const first = await run('اشرح لي كيف نربط بين التكلفة والسعر في المتجر؟');
+  assert.equal(first.statusCode, 200);
+  assert.equal(first.body.answer, 'رد ناجح عبر gemini-flash-lite-latest');
+  assert.deepEqual(requestedModels, [
+    'gemini-3.5-flash-lite',
+    'gemini-flash-lite-latest',
+    'gemini-flash-lite-latest',
+  ]);
+  // التحقق من عدم إرسال reasoning_effort للنموذج البديل لضمان التوافق المستقبلي
+  assert.equal(JSON.parse(calls[1].body).reasoning_effort, undefined);
+  assert.equal(JSON.parse(calls[2].body).reasoning_effort, undefined);
+
+  // الطلب التالي في نفس الحاوية يذهب مباشرة إلى gemini-flash-lite-latest بطلب واحد فقط
+  const second = await run(direct);
+  assert.equal(second.statusCode, 200);
+  assert.equal(requestedModels.length, 4);
+  assert.equal(requestedModels[3], 'gemini-flash-lite-latest');
+});
+
+
