@@ -2067,3 +2067,88 @@ test('BUG-04 Test D: فتح المعالج والتنقل داخله دون إك
     await context.close();
   }
 });
+
+test('حماية حصة المعلم الذكي اليومية (5 أسئلة/يوم + تهدئة 15 ثانية) دون المساس بالأزرار السريعة المجانية', async () => {
+  const { context, page, report } = await openPage(VIEWPORTS[1]);
+  try {
+    let apiCalls = 0;
+    let nextReply = { status: 200, body: { allowed: true, answer: 'إجابة تعليمية تجريبية من Gemini' } };
+
+    await page.route('**/api/ai-teacher', async (route) => {
+      apiCalls++;
+      await route.fulfill({
+        status: nextReply.status,
+        contentType: 'application/json; charset=utf-8',
+        body: JSON.stringify(nextReply.body),
+      });
+    });
+
+    await seedAndReload(page, {
+      skillcompass_profile: {
+        id: 'prof-quota-e2e',
+        name: 'سارة',
+        email: 'sara@example.com',
+        goal: 'entrepreneur',
+        skill: 'ecommerce',
+        level: 'beginner',
+        style: 'video',
+      },
+      skillcompass_progress: {
+        completedLessons: [],
+        quizPassedLessons: [],
+        skillCoins: 20,
+        lastQuizResult: null,
+        progressSkill: 'ecommerce',
+      },
+    });
+
+    await page.evaluate(() => openSpecificLesson(0));
+    await page.waitForSelector('#page6.active', { state: 'visible' });
+    assert.match(await page.locator('#ai-teacher-quota-info').innerText(), /5 \/ 5/);
+
+    // 1) خطأ مزوّد أو سؤال مرفوض النطاق لا يخصمان من الحصة اليومية للطالب
+    nextReply = { status: 200, body: { error: 'ai_unavailable' } };
+    await page.fill('#ai-teacher-question', 'كيف أحسب سعر بيع يغطي كل التكاليف؟');
+    await page.click('#ai-teacher-submit-btn');
+    await page.waitForFunction(() => document.getElementById('ai-teacher-response').textContent !== 'جاري التفكير...');
+    assert.equal(apiCalls, 1);
+    assert.match(await page.locator('#ai-teacher-quota-info').innerText(), /5 \/ 5/);
+
+    nextReply = { status: 200, body: { allowed: false, message: 'هذا السؤال خارج نطاق الدرس.' } };
+    await page.click('#ai-teacher-submit-btn');
+    await page.waitForFunction(() => document.getElementById('ai-teacher-response').textContent !== 'جاري التفكير...');
+    assert.equal(apiCalls, 2);
+    assert.match(await page.locator('#ai-teacher-quota-info').innerText(), /5 \/ 5/);
+
+    // 2) إجابة ناجحة تخصم سؤالاً واحداً (4 / 5) وتفعّل مهلة التهدئة 15 ثانية
+    nextReply = { status: 200, body: { allowed: true, answer: 'السعر يساوي التكلفة مقسومة على واحد ناقص الهامش.' } };
+    await page.click('#ai-teacher-submit-btn');
+    await page.waitForFunction(() => document.getElementById('ai-teacher-response').textContent !== 'جاري التفكير...');
+    assert.equal(apiCalls, 3);
+    assert.match(await page.locator('#ai-teacher-response').innerText(), /السعر يساوي التكلفة/);
+    assert.match(await page.locator('#ai-teacher-quota-info').innerText(), /4 \/ 5/);
+
+    // ضغطة ثانية فورية خلال مهلة الـ 15 ثانية لا ترسل أي طلب للشبكة
+    await page.click('#ai-teacher-submit-btn');
+    assert.equal(apiCalls, 3, 'التهدئة منعت إرسال طلب مكرر');
+    assert.match(await page.locator('#ai-teacher-response').innerText(), /يرجى الانتظار/);
+
+    // 3) عند استنفاد الأسئلة الـ 5 لليوم الحالي: لا يُرسل أي طلب للشبكة، وتبقى أزرار المساعد السريعة فعالة مجاناً
+    await page.evaluate(() => {
+      const today = getAiTeacherTodayKey();
+      localStorage.setItem('skillcompass_ai_quota_v1', JSON.stringify({ date: today, used: 5, cooldownUntil: 0 }));
+      updateAiTeacherQuotaUI();
+    });
+    assert.match(await page.locator('#ai-teacher-quota-info').innerText(), /0 \/ 5/);
+    await page.click('#ai-teacher-submit-btn');
+    assert.equal(apiCalls, 3, 'الحصة اليومية المنتهية لم ترسل أي استدعاء API');
+    assert.match(await page.locator('#ai-teacher-response').innerText(), /استنفدت حصتك اليومية/);
+
+    await page.locator('.ai-buttons button').first().click();
+    assert.equal(await page.locator('#ai-response').evaluate((e) => e.classList.contains('show')), true);
+
+    expectClean(report);
+  } finally {
+    await context.close();
+  }
+});

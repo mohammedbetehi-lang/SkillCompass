@@ -670,9 +670,10 @@ label { display: block; margin-bottom: 6px; color: var(--text-muted); font-weigh
 </div>
 <div class="ai-response" id="ai-response"></div>
 <p style="color:var(--text-muted);font-size:0.9rem;margin-top:16px">أو اسأل المعلم الذكي سؤالك الخاص عن هذا الدرس:</p>
+<div id="ai-teacher-quota-info" style="font-size:0.82rem;color:var(--text-muted);margin-bottom:8px">الأسئلة المتاحة اليوم: 5 / 5</div>
 <div class="flex gap-2" style="flex-direction:column">
 <textarea id="ai-teacher-question" placeholder="اكتب سؤالك هنا..." rows="4" style="width:100%;min-height:100px;resize:vertical;font-family:inherit"></textarea>
-<button class="btn-primary w-full" onclick="askAiTeacher()">إرسال</button>
+<button class="btn-primary w-full" id="ai-teacher-submit-btn" onclick="askAiTeacher()">إرسال</button>
 </div>
 <div class="ai-response" id="ai-teacher-response"></div>
 </div>
@@ -5506,6 +5507,7 @@ function unlockAiTeacher() {
   const btn = input && input.nextElementSibling;
   if (input) { input.disabled = false; input.placeholder = 'اكتب سؤالك هنا...'; }
   if (btn) btn.disabled = false;
+  if (typeof updateAiTeacherQuotaUI === 'function') updateAiTeacherQuotaUI();
 }
 
 function closeVideoModal(event) {
@@ -5519,6 +5521,81 @@ function closeVideoModalDirect() {
   if (modal) modal.style.display = 'none';
 }
 
+const AI_TEACHER_DAILY_LIMIT = 5;
+const AI_TEACHER_COOLDOWN_MS = 15000;
+const AI_TEACHER_QUOTA_KEY = 'skillcompass_ai_quota_v1';
+let aiTeacherInFlight = false;
+let aiTeacherCooldownTimer = null;
+
+function getAiTeacherTodayKey(now = new Date()) {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getAiTeacherQuotaSnapshot(nowMs = Date.now()) {
+  const today = getAiTeacherTodayKey(new Date(nowMs));
+  let used = 0;
+  let cooldownUntil = 0;
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(AI_TEACHER_QUOTA_KEY) : null;
+    if (typeof raw === 'string' && raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.date === today) {
+        if (Number.isInteger(parsed.used) && parsed.used >= 0) {
+          used = Math.min(parsed.used, AI_TEACHER_DAILY_LIMIT);
+        }
+        if (typeof parsed.cooldownUntil === 'number' && Number.isFinite(parsed.cooldownUntil) && parsed.cooldownUntil > 0) {
+          cooldownUntil = parsed.cooldownUntil;
+        }
+      }
+    }
+  } catch (e) {}
+  const remaining = Math.max(0, AI_TEACHER_DAILY_LIMIT - used);
+  const cooldownSeconds = cooldownUntil > nowMs ? Math.ceil((cooldownUntil - nowMs) / 1000) : 0;
+  return { date: today, used, remaining, limit: AI_TEACHER_DAILY_LIMIT, cooldownUntil, cooldownSeconds };
+}
+
+function recordAiTeacherQuotaAttempt({ countQuestion = false, startCooldown = false }, nowMs = Date.now()) {
+  const snap = getAiTeacherQuotaSnapshot(nowMs);
+  const nextUsed = countQuestion ? Math.min(AI_TEACHER_DAILY_LIMIT, snap.used + 1) : snap.used;
+  const nextCooldown = startCooldown ? (nowMs + AI_TEACHER_COOLDOWN_MS) : snap.cooldownUntil;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(AI_TEACHER_QUOTA_KEY, JSON.stringify({
+        date: snap.date,
+        used: nextUsed,
+        cooldownUntil: nextCooldown,
+      }));
+    }
+  } catch (e) {}
+  if (startCooldown && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    if (aiTeacherCooldownTimer) clearTimeout(aiTeacherCooldownTimer);
+    aiTeacherCooldownTimer = setTimeout(() => {
+      aiTeacherCooldownTimer = null;
+      updateAiTeacherQuotaUI();
+    }, AI_TEACHER_COOLDOWN_MS + 100);
+  }
+  return getAiTeacherQuotaSnapshot(nowMs);
+}
+
+function updateAiTeacherQuotaUI() {
+  const infoEl = document.getElementById('ai-teacher-quota-info');
+  if (!infoEl) return;
+  const snap = getAiTeacherQuotaSnapshot();
+  if (snap.remaining <= 0) {
+    infoEl.textContent = `استنفدت حصتك اليومية (0 / ${snap.limit}) — تتجدد غداً تلقائياً. الأزرار السريعة أعلاه متاحة مجاناً بلا حدود.`;
+    infoEl.style.color = 'var(--coin-gold)';
+  } else if (snap.cooldownSeconds > 0) {
+    infoEl.textContent = `الأسئلة المتاحة اليوم: ${snap.remaining} / ${snap.limit} (يمكنك إرسال السؤال التالي بعد ${snap.cooldownSeconds} ث)`;
+    infoEl.style.color = 'var(--text-muted)';
+  } else {
+    infoEl.textContent = `الأسئلة المتاحة اليوم: ${snap.remaining} / ${snap.limit}`;
+    infoEl.style.color = 'var(--text-muted)';
+  }
+}
+
 async function askAiTeacher() {
   if (isQuizActive) { showToast('المعلم الذكي غير متاح أثناء الاختبار'); return; }
   const input = document.getElementById('ai-teacher-question');
@@ -5530,10 +5607,34 @@ async function askAiTeacher() {
     return;
   }
 
+  const hasBrowserQuota = typeof getAiTeacherQuotaSnapshot === 'function' && typeof localStorage !== 'undefined';
+  if (hasBrowserQuota) {
+    if (aiTeacherInFlight) return;
+    const snap = getAiTeacherQuotaSnapshot();
+    if (snap.remaining <= 0) {
+      el.textContent = `استنفدت حصتك اليومية من الأسئلة الخاصة (${snap.limit} أسئلة يومياً). يمكنك الاستمرار في استخدام أزرار المساعد السريعة أعلاه مجاناً، وستتجدد حصتك غداً تلقائياً.`;
+      el.classList.add('show');
+      updateAiTeacherQuotaUI();
+      return;
+    }
+    if (snap.cooldownSeconds > 0) {
+      el.textContent = `يرجى الانتظار ${snap.cooldownSeconds} ثانية قبل إرسال سؤال جديد.`;
+      el.classList.add('show');
+      updateAiTeacherQuotaUI();
+      return;
+    }
+  }
+
   const skill = SKILL_DATABASE[userProfile.skill];
   if (!skill) return;
   const lesson = skill.lessons[currentLessonIndex];
   if (!lesson) return;
+
+  const submitBtn = hasBrowserQuota ? document.getElementById('ai-teacher-submit-btn') : null;
+  if (hasBrowserQuota) {
+    aiTeacherInFlight = true;
+    if (submitBtn) submitBtn.disabled = true;
+  }
 
   el.textContent = 'جاري التفكير...';
   el.classList.add('show');
@@ -5556,6 +5657,10 @@ async function askAiTeacher() {
       el.textContent = 'انتهت مهلة إجابة المعلم الذكي. حاول مرة أخرى لاحقًا.';
     } else if (data.error === 'incomplete_generation') {
       el.textContent = 'لم تكتمل إجابة المعلم الذكي. حاول مرة أخرى لاحقًا.';
+    } else if (data.error === 'rate_limited') {
+      el.textContent = 'أرسلت طلبات متقاربة جداً. انتظر قليلاً ثم أعد المحاولة.';
+    } else if (data.error === 'provider_quota_exceeded') {
+      el.textContent = 'انتهت الحصة المؤقتة للمعلم الذكي حالياً. يمكنك استخدام أزرار الشرح السريع أعلاه أو المحاولة لاحقاً.';
     } else if (data.error === 'provider_error' || data.error === 'ai_unavailable') {
       el.textContent = 'تعذر على مزوّد المعلم الذكي معالجة الطلب. حاول مرة أخرى لاحقًا.';
     } else if (data.error) {
@@ -5564,9 +5669,18 @@ async function askAiTeacher() {
       el.textContent = data.message;
     } else {
       el.textContent = data.answer;
+      if (hasBrowserQuota && !data.fallback) {
+        recordAiTeacherQuotaAttempt({ countQuestion: true, startCooldown: true });
+      }
     }
   } catch (err) {
     el.textContent = 'تعذر الاتصال بالمعلم الذكي، تحقق من اتصالك بالإنترنت وحاول مرة أخرى.';
+  } finally {
+    if (hasBrowserQuota) {
+      aiTeacherInFlight = false;
+      if (submitBtn && !isQuizActive) submitBtn.disabled = false;
+      updateAiTeacherQuotaUI();
+    }
   }
 }
 
