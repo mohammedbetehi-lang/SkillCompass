@@ -2178,9 +2178,9 @@ test('مشغل فيديو الدروس: تشغيل عند الضغط في الد
         style: 'video',
       },
       skillcompass_progress: {
-        completedLessons: [1],
-        quizPassedLessons: [1],
-        skillCoins: 35,
+        completedLessons: [1, 2],
+        quizPassedLessons: [1, 2],
+        skillCoins: 70,
         lastQuizResult: null,
         progressSkill: 'ecommerce',
       },
@@ -2214,11 +2214,23 @@ test('مشغل فيديو الدروس: تشغيل عند الضغط في الد
     await page.waitForSelector('#page5.active', { state: 'visible' });
     assert.equal(await page.locator('#lesson-video-iframe').count(), 0, 'توقف الفيديو عند مغادرة صفحة الدرس');
 
-    // 4) درس لم يُضف له رابط بعد (الدرس 2) يعرض رسالة التجهيز بنظافة
+    // 4) الدرس 2 مربوط بـ zr8UrEQtj3c، وأول درس غير مربوط بعد يعرض رسالة التجهيز بنظافة
     await page.evaluate(() => openSpecificLesson(1));
     await page.waitForSelector('#page6.active', { state: 'visible' });
-    assert.equal(await page.locator('#lesson-video-play-btn').count(), 0);
-    assert.match(await page.locator('#lesson-video').innerText(), /قيد التجهيز/);
+    assert.equal(
+      await page.locator('#lesson-video-external-link').getAttribute('href'),
+      'https://www.youtube.com/watch?v=zr8UrEQtj3c'
+    );
+
+    const emptyIdx = await page.evaluate(() => SKILL_DATABASE.ecommerce.lessons.findIndex((l) => !l.videoUrl));
+    if (emptyIdx >= 0) {
+      await page.evaluate((idx) => {
+        currentLessonIndex = idx;
+        renderLessonPage();
+      }, emptyIdx);
+      assert.equal(await page.locator('#lesson-video-play-btn').count(), 0);
+      assert.match(await page.locator('#lesson-video').innerText(), /قيد التجهيز/);
+    }
 
     expectClean(report);
   } finally {
