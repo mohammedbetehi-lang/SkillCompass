@@ -274,13 +274,40 @@ label { display: block; margin-bottom: 6px; color: var(--text-muted); font-weigh
   100% { transform: scale(1.5) translateY(-100px); opacity: 0; }
 }
 
-/* Video placeholder */
+/* Video placeholder & responsive player */
 .video-placeholder {
   background: var(--bg-dark); border: 2px dashed var(--border);
-  border-radius: 12px; height: 200px;
+  border-radius: 12px; min-height: 200px;
   display: flex; align-items: center; justify-content: center;
-  color: var(--text-muted); margin: 16px 0;
+  color: var(--text-muted); margin: 16px 0; padding: 16px;
 }
+.video-player-shell {
+  margin: 16px 0 8px;
+}
+.video-player-frame {
+  position: relative; width: 100%; aspect-ratio: 16 / 9; min-height: 210px;
+  background: radial-gradient(circle at center, #1a2438 0%, #090d16 100%);
+  border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 20px; text-align: center;
+}
+.video-player-frame iframe {
+  position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block;
+}
+.video-play-trigger {
+  background: var(--accent, #6366f1); color: #fff; border: none; border-radius: 999px;
+  padding: 12px 24px; font-size: 1rem; font-weight: 700; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 10px;
+  box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35); transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.video-play-trigger:hover { transform: translateY(-1px); opacity: 0.95; }
+.video-external-row {
+  display: flex; justify-content: flex-end; margin-top: 8px; font-size: 0.85rem;
+}
+.video-external-link {
+  color: var(--text-muted); text-decoration: none;
+}
+.video-external-link:hover { text-decoration: underline; color: var(--text-primary, #fff); }
 
 /* Utility */
 .text-center { text-align: center; }
@@ -638,9 +665,9 @@ label { display: block; margin-bottom: 6px; color: var(--text-muted); font-weigh
 <h3 class="mb-2">🎥 شرح الفيديو</h3>
 <div class="video-placeholder" id="lesson-video">
 <div style="text-align:center">
-<div style="font-size:3rem;margin-bottom:8px">▶️</div>
-<p>فيديو الدرس</p>
-<p style="font-size:0.85rem">(سيتم ربطه بـ YouTube في الإصدار القادم)</p>
+<div style="font-size:3rem;margin-bottom:8px">🎥</div>
+<p>فيديو هذا الدرس قيد التجهيز</p>
+<p style="font-size:0.85rem">يمكنك دراسة الشرح المكتوب والمثال التطبيقي بالأسفل حالياً</p>
 </div>
 </div>
 </div>
@@ -1641,6 +1668,7 @@ function updateSimulationGatesUI() {
 
 function navigateTo(pageId) {
   if (SIMULATION_GATES[pageId] && !enforceSimulationGate(pageId)) return;
+  if (pageId !== 'page6' && typeof stopLessonVideo === 'function') stopLessonVideo();
   document.querySelectorAll('.page-view').forEach(p => p.classList.remove('active'));
   const target = document.getElementById(pageId);
   if (target) {
@@ -1676,7 +1704,7 @@ const SKILL_DATABASE = {
         "id": 1,
         "title": "أساسيات التجارة الإلكترونية",
         "desc": "افهم كيف تُبنى تجارة إلكترونية ناجحة قبل أن تبدأ",
-        "videoUrl": "",
+        "videoUrl": "https://www.youtube.com/watch?v=DL7SpzwqZG0",
         "content": "\n          <h4>🎯 هدف الدرس</h4>\n          <p>أن تفهم النموذج الأساسي للتجارة الإلكترونية وأنواعها المختلفة، لتقرر أي نموذج يناسب وضعك.</p>\n          \n          <h4>ما هي التجارة الإلكترونية؟</h4>\n          <p>التجارة الإلكترونية هي بيع وشراء السلع والخدمات عبر الإنترنت بدلاً من متجر فعلي. النجاح فيها لا يعتمد فقط على وجود منتج، بل على اختيار النموذج الصحيح وفهم من تخدمه.</p>\n          <h4>أنواع نماذج التجارة الإلكترونية:</h4>\n          <ul>\n            <li><strong>B2C (بيع للمستهلك):</strong> الأكثر شيوعاً — متجر يبيع مباشرة للمستهلك النهائي، مثل نون وأمازون.</li>\n            <li><strong>Dropshipping:</strong> تبيع بدون تخزين — الطلب يذهب مباشرة للمورد الذي يشحن للعميل. مخاطرة أقل مالياً لكن هامش ربح أقل وتحكم أقل بالجودة والشحن.</li>\n            <li><strong>تجارة بمخزون خاص:</strong> تشتري وتخزن بنفسك. تحكم أكبر بالجودة والسرعة، لكن رأس مال مطلوب أكبر ومخاطرة تكدس مخزون.</li>\n          </ul>\n        \n          <h4>🔑 النقاط الأساسية</h4>\n          <ul><li>التجارة الإلكترونية نموذج عمل، وليست فقط 'وضع منتج على الإنترنت'</li><li>Dropshipping مناسب لمن رأس ماله محدود ويريد اختبار السوق بسرعة</li><li>المخزون الخاص مناسب لمن يريد هامش ربح أعلى وتحكماً كاملاً بالتجربة</li><li>لا يوجد نموذج 'أفضل' مطلقاً — الأفضل هو الأنسب لموقفك المالي وخبرتك</li></ul>\n          <h4>🧭 كيف تتخذ القرار؟</h4>\n          <p>اسأل نفسك: هل عندي رأس مال أتحمل خسارته لو المنتج ما مشاش (فهنا Dropshipping أذكى للاختبار)؟ أو عندي رأس مال وباغي هامش ربح أعلى وتحكم بالجودة (فهنا المخزون الخاص أفضل)؟ القرار يُبنى على مستوى المخاطرة اللي تقدر تتحمله، ماشي على الحماس فقط.</p>\n          <h4>⚠️ ماذا يحدث لو أخطأت؟</h4>\n          <p>لو اخترت مخزون خاص بميزانية محدودة بلا اختبار السوق أولاً، ممكن تعلق برأس مال مجمد فمنتج ما بيعش. ولو اخترت Dropshipping بدون اختيار مورد موثوق، هامش ربحك يقل وتجربة العميل تتأثر بالتأخير.</p>\n          <h4>❌ أخطاء شائعة</h4>\n          <ul><li>البدء بمخزون كبير قبل التأكد أن المنتج مطلوب فعلاً</li><li>الخلط بين 'حماس المنتج' و 'طلب السوق الحقيقي'</li><li>تجاهل حساب كل التكاليف (شحن، رسوم منصة، إرجاعات) عند تقدير الربح</li></ul>\n          <h4>✍️ تطبيق عملي</h4>\n          <p>حدد فكرة منتج تفكر فيه، واكتب: هل تختار له Dropshipping أم مخزون خاص؟ ولماذا بناءً على رأس مالك الحالي؟</p>\n          <h4>🚀 تحدي</h4>\n          <p>لو كان عندك 2,000 دج فقط كرأس مال، وتحتاج تختبر 3 أفكار منتجات مختلفة قبل أن تلتزم بواحد — أي نموذج تختار ولماذا؟</p>\n        ",
         "example": {
           "text": "خالد عنده 15,000 دج ويفكر يفتح متجر ساعات ذكية. يتردد بين شراء 100 قطعة مخزون مسبقاً (تكلفة القطعة 120 دج) أو تجربة Dropshipping أولاً بهامش أقل. قرر يبدأ بـ 20 قطعة فقط ليختبر الطلب قبل التوسع.",
@@ -5424,6 +5452,131 @@ function openSpecificLesson(index) {
 // =====================
 // LESSON ENGINE
 // =====================
+function extractYouTubeVideoId(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    let candidate = '';
+    if (host === 'youtu.be') {
+      candidate = parsed.pathname.split('/').filter(Boolean)[0] || '';
+    } else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtube-nocookie.com') {
+      if (parsed.pathname === '/watch') {
+        candidate = parsed.searchParams.get('v') || '';
+      } else {
+        const parts = parsed.pathname.split('/').filter(Boolean);
+        if ((parts[0] === 'embed' || parts[0] === 'shorts' || parts[0] === 'live') && parts[1]) {
+          candidate = parts[1];
+        }
+      }
+    }
+    return /^[A-Za-z0-9_-]{11}$/.test(candidate) ? candidate : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function renderLessonVideo(lesson) {
+  const container = document.getElementById('lesson-video');
+  if (!container) return;
+  container.textContent = '';
+
+  const ytId = lesson ? extractYouTubeVideoId(lesson.videoUrl) : null;
+  if (!ytId) {
+    container.className = 'video-placeholder';
+    const box = document.createElement('div');
+    box.style.textAlign = 'center';
+    const icon = document.createElement('div');
+    icon.style.fontSize = '3rem';
+    icon.style.marginBottom = '8px';
+    icon.textContent = '🎥';
+    const p1 = document.createElement('p');
+    p1.textContent = 'فيديو هذا الدرس قيد التجهيز';
+    const p2 = document.createElement('p');
+    p2.style.fontSize = '0.85rem';
+    p2.textContent = 'يمكنك دراسة الشرح المكتوب والمثال التطبيقي بالأسفل حالياً';
+    box.appendChild(icon);
+    box.appendChild(p1);
+    box.appendChild(p2);
+    container.appendChild(box);
+    return;
+  }
+
+  container.className = 'video-player-shell';
+  const frame = document.createElement('div');
+  frame.className = 'video-player-frame';
+  frame.id = 'lesson-video-frame';
+
+  const titleEl = document.createElement('p');
+  titleEl.style.marginBottom = '14px';
+  titleEl.style.color = 'var(--text-primary, #f8fafc)';
+  titleEl.style.fontWeight = '600';
+  titleEl.textContent = `🎥 فيديو الدرس: ${lesson.title}`;
+
+  const playBtn = document.createElement('button');
+  playBtn.type = 'button';
+  playBtn.id = 'lesson-video-play-btn';
+  playBtn.className = 'video-play-trigger';
+  playBtn.textContent = '▶️ تشغيل فيديو الدرس';
+  playBtn.addEventListener('click', playCurrentLessonVideo);
+
+  const hintEl = document.createElement('p');
+  hintEl.style.marginTop = '12px';
+  hintEl.style.fontSize = '0.82rem';
+  hintEl.style.color = 'var(--text-muted)';
+  hintEl.textContent = 'يبدأ التحميل عند الضغط توفيراً لبيانات الإنترنت';
+
+  frame.appendChild(titleEl);
+  frame.appendChild(playBtn);
+  frame.appendChild(hintEl);
+
+  const extRow = document.createElement('div');
+  extRow.className = 'video-external-row';
+  const extLink = document.createElement('a');
+  extLink.id = 'lesson-video-external-link';
+  extLink.className = 'video-external-link';
+  extLink.href = `https://www.youtube.com/watch?v=${ytId}`;
+  extLink.target = '_blank';
+  extLink.rel = 'noopener noreferrer';
+  extLink.textContent = 'فتح الفيديو مباشرة على YouTube ↗';
+  extRow.appendChild(extLink);
+
+  container.appendChild(frame);
+  container.appendChild(extRow);
+}
+
+function playCurrentLessonVideo() {
+  const skill = SKILL_DATABASE[userProfile.skill];
+  if (!skill) return;
+  const lesson = skill.lessons[currentLessonIndex];
+  const ytId = lesson ? extractYouTubeVideoId(lesson.videoUrl) : null;
+  if (!ytId) return;
+
+  const frame = document.getElementById('lesson-video-frame');
+  if (!frame) return;
+  frame.textContent = '';
+
+  const iframe = document.createElement('iframe');
+  iframe.id = 'lesson-video-iframe';
+  iframe.src = `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&rel=0`;
+  iframe.title = `فيديو الدرس: ${lesson.title}`;
+  iframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture');
+  iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+  iframe.setAttribute('allowfullscreen', '');
+  frame.appendChild(iframe);
+}
+
+function stopLessonVideo() {
+  const container = document.getElementById('lesson-video');
+  if (!container) return;
+  const skill = SKILL_DATABASE[userProfile.skill];
+  const lesson = skill && skill.lessons ? skill.lessons[currentLessonIndex] : null;
+  renderLessonVideo(lesson || null);
+}
+
 function renderLessonPage() {
   const skill = SKILL_DATABASE[userProfile.skill];
   if (!skill) return;
@@ -5434,6 +5587,7 @@ function renderLessonPage() {
   document.getElementById('lesson-title').textContent = lesson.title;
   document.getElementById('lesson-desc').textContent = lesson.desc;
   document.getElementById('lesson-content').innerHTML = lesson.content;
+  renderLessonVideo(lesson);
 
   const ex = lesson.example;
   document.getElementById('lesson-example').innerHTML = `

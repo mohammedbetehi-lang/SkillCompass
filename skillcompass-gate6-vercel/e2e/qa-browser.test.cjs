@@ -2152,3 +2152,77 @@ test('حماية حصة المعلم الذكي اليومية (5 أسئلة/ي�
     await context.close();
   }
 });
+
+test('مشغل فيديو الدروس: تشغيل عند الضغط في الدرس 1 من التجارة الإلكترونية وإيقاف تلقائي عند الخروج', async () => {
+  const { context, page, report } = await openPage(VIEWPORTS[1]);
+  try {
+    // اعتراض طلب embed محلياً للتحقق من تشغيل المشغل دون اعتماد على الشبكة الخارجية
+    let embedRequested = '';
+    await page.route('https://www.youtube-nocookie.com/**', async (route) => {
+      embedRequested = route.request().url();
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><html><body>mock youtube player</body></html>',
+      });
+    });
+
+    await seedAndReload(page, {
+      skillcompass_profile: {
+        id: 'prof-video-e2e',
+        name: 'كريم',
+        email: 'karim@example.com',
+        goal: 'entrepreneur',
+        skill: 'ecommerce',
+        level: 'beginner',
+        style: 'video',
+      },
+      skillcompass_progress: {
+        completedLessons: [1],
+        quizPassedLessons: [1],
+        skillCoins: 35,
+        lastQuizResult: null,
+        progressSkill: 'ecommerce',
+      },
+    });
+
+    // 1) فتح الدرس 1 يعرض بطاقة التشغيل دون أي طلب خارجي مسبق
+    await page.evaluate(() => openSpecificLesson(0));
+    await page.waitForSelector('#page6.active', { state: 'visible' });
+    assert.equal(embedRequested, '', 'لا يُحمّل iframe قبل ضغط الطالب');
+    assert.equal(await page.locator('#lesson-video-play-btn').isVisible(), true);
+    assert.equal(
+      await page.locator('#lesson-video-external-link').getAttribute('href'),
+      'https://www.youtube.com/watch?v=DL7SpzwqZG0'
+    );
+
+    // 2) الضغط على زر التشغيل يركّب iframe بـ youtube-nocookie و referrerpolicy الصحيحة
+    await page.click('#lesson-video-play-btn');
+    await page.waitForSelector('#lesson-video-iframe', { state: 'attached' });
+    assert.equal(
+      await page.locator('#lesson-video-iframe').getAttribute('src'),
+      'https://www.youtube-nocookie.com/embed/DL7SpzwqZG0?autoplay=1&rel=0'
+    );
+    assert.equal(
+      await page.locator('#lesson-video-iframe').getAttribute('referrerpolicy'),
+      'strict-origin-when-cross-origin'
+    );
+    assert.match(embedRequested, /youtube-nocookie\.com\/embed\/DL7SpzwqZG0/);
+
+    // 3) الخروج إلى لوحة التحكم يوقف المشغل ويزيل الـ iframe فوراً
+    await page.evaluate(() => navigateTo('page5'));
+    await page.waitForSelector('#page5.active', { state: 'visible' });
+    assert.equal(await page.locator('#lesson-video-iframe').count(), 0, 'توقف الفيديو عند مغادرة صفحة الدرس');
+
+    // 4) درس لم يُضف له رابط بعد (الدرس 2) يعرض رسالة التجهيز بنظافة
+    await page.evaluate(() => openSpecificLesson(1));
+    await page.waitForSelector('#page6.active', { state: 'visible' });
+    assert.equal(await page.locator('#lesson-video-play-btn').count(), 0);
+    assert.match(await page.locator('#lesson-video').innerText(), /قيد التجهيز/);
+
+    expectClean(report);
+  } finally {
+    await context.close();
+  }
+});
+

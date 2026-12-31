@@ -5308,3 +5308,22 @@ test('BUG-01 Test 4: حماية SkillCoins ومنع التكرار وفشل ال
   assert.equal(pageCorrupt.getEl('quiz-section').style.display, 'none', 'invalid_balance يمنع فتح الاختبار غير الآمن');
   assert.equal(pageCorrupt.g('submitQuiz()'), false);
 });
+
+test('مشغل فيديو الدرس: يستخرج معرف YouTube بأمان ويربط الدرس 1 من التجارة الإلكترونية بـ DL7SpzwqZG0', () => {
+  const { g } = loadPage();
+  assert.equal(
+    g(`extractYouTubeVideoId('https://www.youtube.com/watch?v=DL7SpzwqZG0&list=PLQ2UqGmuHORk&index=2')`),
+    'DL7SpzwqZG0'
+  );
+  assert.equal(g(`extractYouTubeVideoId('https://youtu.be/DL7SpzwqZG0?si=abc')`), 'DL7SpzwqZG0');
+  assert.equal(g(`extractYouTubeVideoId('https://www.youtube-nocookie.com/embed/DL7SpzwqZG0')`), 'DL7SpzwqZG0');
+  assert.equal(g(`extractYouTubeVideoId('https://www.youtube.com/shorts/DL7SpzwqZG0')`), 'DL7SpzwqZG0');
+  assert.equal(g(`extractYouTubeVideoId('javascript:alert(1)')`), null);
+  assert.equal(g(`extractYouTubeVideoId('https://evil.example/watch?v=DL7SpzwqZG0')`), null);
+  assert.equal(g(`extractYouTubeVideoId('')`), null);
+  assert.equal(
+    g('SKILL_DATABASE.ecommerce.lessons[0].videoUrl'),
+    'https://www.youtube.com/watch?v=DL7SpzwqZG0'
+  );
+});
+
