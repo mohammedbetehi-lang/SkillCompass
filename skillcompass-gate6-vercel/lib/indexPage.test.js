@@ -5389,5 +5389,9 @@ test('مشغل فيديو الدرس: يستخرج معرف YouTube بأمان �
     g('SKILL_DATABASE.project.lessons[0].videoUrl'),
     'https://www.youtube.com/watch?v=KUhVlKEpcTo'
   );
+  assert.equal(
+    g('SKILL_DATABASE.project.lessons[1].videoUrl'),
+    'https://www.youtube.com/watch?v=VoV4JrJja2E'
+  );
 });
 
